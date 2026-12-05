@@ -17,7 +17,6 @@ import {
   calculateOutwardDirection,
   dampAngle
 } from './CharacterPlacement';
-import { DEFAULT_HIPPO_GLTF_OPTIONS } from './HippoGltfProvider';
 
 export interface CharacterModelProvider {
   create(scene: Scene, config: CharacterConfig): Promise<CharacterModelInstance>;
@@ -47,6 +46,11 @@ export class CharacterVisual {
   private animationTime = 0;
   private readonly gasPuffs: Mesh[] = [];
   private readonly placeholderRoot: TransformNode;
+  private headNode?: TransformNode;
+  private tailNode?: TransformNode;
+  private leftFootNode?: Mesh;
+  private rightFootNode?: Mesh;
+  private readonly earNodes: Mesh[] = [];
   private model?: CharacterModelInstance;
   private moving = false;
   private dead = false;
@@ -177,13 +181,28 @@ export class CharacterVisual {
       ? this.currentBank + Math.sin(this.animationTime * 16) * 0.045
       : this.currentBank;
 
-    if (this.model) {
-      const runAmount = this.gasActive ? 0.05 : this.moving ? 0.03 : 0.012;
-      this.hippoModelPivot.position.y =
-        Math.sin(this.animationTime * (this.moving ? 12 : 3)) * runAmount;
-    } else {
-      this.hippoModelPivot.position.y = 0;
+    const runAmount = this.gasActive ? 0.055 : this.moving ? 0.04 : 0.015;
+    this.hippoModelPivot.position.y =
+      Math.sin(this.animationTime * (this.moving ? 12 : 3.2)) * runAmount;
+
+    // Articulated procedural hippo animations (head, tail, ears, feet)
+    if (this.headNode) {
+      this.headNode.rotation.x = this.gasActive
+        ? -0.18 + Math.sin(this.animationTime * 18) * 0.06
+        : Math.sin(this.animationTime * 3.2) * 0.04;
     }
+    if (this.tailNode) {
+      this.tailNode.rotation.x = this.gasActive ? 0.55 : Math.sin(this.animationTime * 6) * 0.12;
+      this.tailNode.rotation.y = Math.sin(this.animationTime * (this.gasActive ? 22 : 7)) * 0.25;
+    }
+    if (this.leftFootNode && this.rightFootNode) {
+      const stride = this.moving ? Math.sin(this.animationTime * 14) * 0.09 : 0;
+      this.leftFootNode.position.z = -0.03 + stride;
+      this.rightFootNode.position.z = -0.03 - stride;
+    }
+    this.earNodes.forEach((ear, idx) => {
+      ear.rotation.z = (idx === 0 ? 1 : -1) * Math.sin(this.animationTime * (this.moving ? 12 : 4)) * 0.15;
+    });
 
     if (!this.gasActive) return;
     this.gasTime += deltaSeconds;
@@ -208,7 +227,7 @@ export class CharacterVisual {
     replacement.root.rotationQuaternion = null;
     replacement.root.parent = this.hippoModelPivot;
     this.hippoModelPivot.rotationQuaternion = null;
-    this.hippoModelPivot.rotation.y = DEFAULT_HIPPO_GLTF_OPTIONS.modelYawOffset;
+    this.hippoModelPivot.rotation.y = 0;
     this.model?.dispose();
     this.model = replacement;
     this.placeholderRoot.setEnabled(false);
@@ -223,26 +242,33 @@ export class CharacterVisual {
   }
 
   private createHippoPlaceholder(shadowGenerator: ShadowGenerator): void {
+    this.placeholderRoot.scaling.setAll(1.22);
     const bodyMaterial = this.createMaterial(
       'body',
       CHARACTER_PALETTE[this.config.color],
       '#fef6e2'
     );
-    const darkMaterial = this.createMaterial('dark', '#3e5475', '#ffffff');
+    const darkMaterial = this.createMaterial('dark', '#1e2c3f', '#ffffff');
     const bellyMaterial = this.createMaterial('belly', '#ffd7ba', '#ffffff');
+    const whiteMaterial = this.createMaterial('eye-white', '#ffffff', '#ffffff');
 
     const body = this.addShadowCaster(
       MeshBuilder.CreateSphere(
         `hippo-body-${this.config.id}`,
-        { diameter: 0.88, segments: 20 },
+        { diameter: 0.9, segments: 20 },
         this.scene
       ),
       shadowGenerator
     );
-    body.scaling = new Vector3(0.9, 1.12, 0.8);
-    body.position.y = 0.47;
+    body.scaling = new Vector3(0.92, 1.08, 0.85);
+    body.position.y = 0.46;
     body.material = bodyMaterial;
     body.parent = this.placeholderRoot;
+
+    const headGroup = new TransformNode(`hippo-head-group-${this.config.id}`, this.scene);
+    headGroup.position = new Vector3(0, 0.96, 0.18);
+    headGroup.parent = this.placeholderRoot;
+    this.headNode = headGroup;
 
     const head = this.addShadowCaster(
       MeshBuilder.CreateSphere(
@@ -252,25 +278,35 @@ export class CharacterVisual {
       ),
       shadowGenerator
     );
-    head.position = new Vector3(0, 0.98, 0.2);
     head.scaling = new Vector3(0.95, 0.92, 0.86);
     head.material = bodyMaterial;
-    head.parent = this.placeholderRoot;
+    head.parent = headGroup;
 
     const muzzle = this.addShadowCaster(
       MeshBuilder.CreateSphere(
         `hippo-muzzle-${this.config.id}`,
-        { diameter: 0.43, segments: 16 },
+        { diameter: 0.48, segments: 16 },
         this.scene
       ),
       shadowGenerator
     );
-    muzzle.position = new Vector3(0, 0.88, 0.51);
-    muzzle.scaling = new Vector3(1.05, 0.65, 0.55);
+    muzzle.position = new Vector3(0, -0.1, 0.32);
+    muzzle.scaling = new Vector3(1.1, 0.68, 0.65);
     muzzle.material = bellyMaterial;
-    muzzle.parent = this.placeholderRoot;
+    muzzle.parent = headGroup;
 
-    [-0.25, 0.25].forEach((x, index) => {
+    [-0.1, 0.1].forEach((x, index) => {
+      const nostril = MeshBuilder.CreateSphere(
+        `hippo-nostril-${this.config.id}-${index}`,
+        { diameter: 0.08, segments: 8 },
+        this.scene
+      );
+      nostril.position = new Vector3(x, -0.04, 0.45);
+      nostril.material = darkMaterial;
+      nostril.parent = headGroup;
+    });
+
+    [-0.24, 0.24].forEach((x, index) => {
       const ear = this.addShadowCaster(
         MeshBuilder.CreateSphere(
           `hippo-ear-${this.config.id}-${index}`,
@@ -279,37 +315,75 @@ export class CharacterVisual {
         ),
         shadowGenerator
       );
-      ear.position = new Vector3(x, 1.25, 0.14);
+      ear.position = new Vector3(x, 0.28, -0.04);
       ear.material = bodyMaterial;
-      ear.parent = this.placeholderRoot;
+      ear.parent = headGroup;
+      this.earNodes.push(ear);
 
-      const eye = this.addShadowCaster(
-        MeshBuilder.CreateSphere(
-          `hippo-eye-${this.config.id}-${index}`,
-          { diameter: 0.1, segments: 10 },
-          this.scene
-        ),
-        shadowGenerator
+      const eyeWhite = MeshBuilder.CreateSphere(
+        `hippo-eye-white-${this.config.id}-${index}`,
+        { diameter: 0.14, segments: 10 },
+        this.scene
       );
-      eye.position = new Vector3(x * 0.55, 1.07, 0.49);
-      eye.material = darkMaterial;
-      eye.parent = this.placeholderRoot;
+      eyeWhite.position = new Vector3(x * 0.58, 0.1, 0.28);
+      eyeWhite.material = whiteMaterial;
+      eyeWhite.parent = headGroup;
+
+      const pupil = MeshBuilder.CreateSphere(
+        `hippo-eye-${this.config.id}-${index}`,
+        { diameter: 0.08, segments: 10 },
+        this.scene
+      );
+      pupil.position = new Vector3(x * 0.58, 0.1, 0.34);
+      pupil.material = darkMaterial;
+      pupil.parent = headGroup;
     });
 
-    [-0.24, 0.24].forEach((x, index) => {
-      const foot = this.addShadowCaster(
-        MeshBuilder.CreateSphere(
-          `hippo-foot-${this.config.id}-${index}`,
-          { diameter: 0.26, segments: 12 },
-          this.scene
-        ),
-        shadowGenerator
-      );
-      foot.position = new Vector3(x, 0.12, -0.03);
-      foot.scaling = new Vector3(1, 0.56, 1.2);
-      foot.material = bellyMaterial;
-      foot.parent = this.placeholderRoot;
-    });
+    const tailGroup = new TransformNode(`hippo-tail-group-${this.config.id}`, this.scene);
+    tailGroup.position = new Vector3(0, 0.38, -0.36);
+    tailGroup.parent = this.placeholderRoot;
+    this.tailNode = tailGroup;
+
+    const tail = this.addShadowCaster(
+      MeshBuilder.CreateCylinder(
+        `hippo-tail-${this.config.id}`,
+        { diameterTop: 0.06, diameterBottom: 0.14, height: 0.28, tessellation: 8 },
+        this.scene
+      ),
+      shadowGenerator
+    );
+    tail.rotation.x = -Math.PI / 3;
+    tail.position = new Vector3(0, 0, -0.1);
+    tail.material = bodyMaterial;
+    tail.parent = tailGroup;
+
+    const leftFoot = this.addShadowCaster(
+      MeshBuilder.CreateSphere(
+        `hippo-foot-${this.config.id}-0`,
+        { diameter: 0.28, segments: 12 },
+        this.scene
+      ),
+      shadowGenerator
+    );
+    leftFoot.position = new Vector3(-0.24, 0.12, -0.03);
+    leftFoot.scaling = new Vector3(1, 0.56, 1.25);
+    leftFoot.material = bellyMaterial;
+    leftFoot.parent = this.placeholderRoot;
+    this.leftFootNode = leftFoot;
+
+    const rightFoot = this.addShadowCaster(
+      MeshBuilder.CreateSphere(
+        `hippo-foot-${this.config.id}-1`,
+        { diameter: 0.28, segments: 12 },
+        this.scene
+      ),
+      shadowGenerator
+    );
+    rightFoot.position = new Vector3(0.24, 0.12, -0.03);
+    rightFoot.scaling = new Vector3(1, 0.56, 1.25);
+    rightFoot.material = bellyMaterial;
+    rightFoot.parent = this.placeholderRoot;
+    this.rightFootNode = rightFoot;
   }
 
   private createNickname(): void {
@@ -385,6 +459,9 @@ export class CharacterVisual {
 
   private addShadowCaster(mesh: Mesh, shadows: ShadowGenerator): Mesh {
     shadows.addShadowCaster(mesh);
+    mesh.renderOutline = true;
+    mesh.outlineWidth = 0.028;
+    mesh.outlineColor = Color3.Black();
     return mesh;
   }
 }

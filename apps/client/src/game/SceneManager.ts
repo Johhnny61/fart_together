@@ -18,7 +18,7 @@ import {
 import RAPIER from '@dimforge/rapier3d-compat';
 import { GAME_CONFIG, getLevelById } from '@fart-together/game-config';
 import { CameraController } from './camera';
-import { CharacterManager, HippoGltfProvider } from './characters';
+import { CharacterManager } from './characters';
 import { CharacterControlSystem } from './controls';
 import { WaterEffects } from './effects/WaterEffects';
 import type { InputManager } from './input/InputManager';
@@ -55,9 +55,7 @@ export class SceneManager {
 
   static async create(engine: Engine, input: InputManager): Promise<SceneManager> {
     await RAPIER.init();
-    const manager = new SceneManager(engine, input);
-    await manager.loadCharacterModels();
-    return manager;
+    return new SceneManager(engine, input);
   }
 
   private constructor(engine: Engine, input: InputManager) {
@@ -219,14 +217,6 @@ export class SceneManager {
     this.raft.dispose();
     this.physicsWorld.free();
     this.scene.dispose();
-  }
-
-  private async loadCharacterModels(): Promise<void> {
-    try {
-      await this.characters.useModelProvider(new HippoGltfProvider());
-    } catch (error) {
-      console.warn('Unable to load hippo.glb; procedural hippo fallback remains active.', error);
-    }
   }
 
   private createLighting(): void {

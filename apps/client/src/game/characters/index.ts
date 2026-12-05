@@ -11,4 +11,3 @@ export type {
   CharacterModelProvider,
   CharacterMotion
 } from './CharacterVisual';
-export { HippoGltfProvider } from './HippoGltfProvider';
