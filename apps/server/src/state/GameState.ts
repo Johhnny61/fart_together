@@ -1,5 +1,5 @@
 import { schema, t, type SchemaType } from '@colyseus/schema';
-import type { ObstacleType, PlayerColor, PlayerStatus, RoomPhase } from '@fart-together/shared';
+import type { HippoHat, ObstacleType, PlayerColor, PlayerStatus, RoomPhase } from '@fart-together/shared';
 
 /** Schema builder avoids legacy TypeScript decorator emit and keeps wire types explicit. */
 export const Vec3State = schema({
@@ -21,6 +21,7 @@ export const PlayerState = schema({
   id: t.string().default(''),
   nickname: t.string().default(''),
   color: t.string<PlayerColor>().default('red'),
+  hat: t.string<HippoHat>().default('none'),
   slotIndex: t.number().default(0),
   orbitAngle: t.number().default(0),
   gasActive: t.boolean().default(false),

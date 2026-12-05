@@ -53,6 +53,12 @@ export class AudioManager {
     this.playTone(135, 72, 0.16, 'sawtooth', this.effectiveGain('sfx') * 0.28);
   }
 
+  playSuperBoost(): void {
+    const g = this.effectiveGain('sfx') * 0.34;
+    this.playTone(185, 92, 0.28, 'sawtooth', g);
+    setTimeout(() => this.playTone(260, 140, 0.22, 'square', g * 0.75), 45);
+  }
+
   playWater(): void {
     this.playTone(260, 140, 0.14, 'triangle', this.effectiveGain('water') * 0.22);
   }

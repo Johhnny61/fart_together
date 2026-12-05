@@ -14,8 +14,10 @@ import type {
   MovingGatesConfig,
   ObstacleConfig,
   ObstacleType,
+  PatrolMineConfig,
   PendulumConfig,
   PendulumHammerConfig,
+  CurvedSpikeLogConfig,
   RockConfig,
   SafeWallConfig,
   SpikeWallConfig,
@@ -1080,6 +1082,138 @@ export class WhirlpoolButtonArenaVisual implements ClientObstacleVisual {
   }
 }
 
+export class PatrolMineVisual implements ClientObstacleVisual {
+  readonly id: string;
+  readonly type = 'patrol_mine' as const;
+  readonly root: TransformNode;
+
+  constructor(
+    readonly config: PatrolMineConfig,
+    scene: Scene,
+    shadows: ShadowGenerator
+  ) {
+    this.id = config.id;
+    this.root = new TransformNode(`obstacle-${config.id}`, scene);
+    this.root.position = new Vector3(config.position.x, config.position.y, config.position.z);
+
+    const redMat = makeMaterial(scene, `${config.id}-shell-mat`, '#d63333', '#5c0f0f');
+    const greenMat = makeMaterial(scene, `${config.id}-rim-mat`, '#2f9e44', '#14532d');
+    const spikeMat = makeMaterial(scene, `${config.id}-spike-mat`, '#f8fafc', '#94a3b8');
+
+    const dome = MeshBuilder.CreateSphere(
+      `${config.id}-dome`,
+      { diameter: config.radius * 1.9, segments: 14, slice: 0.52 },
+      scene
+    );
+    dome.parent = this.root;
+    dome.position.y = -0.15;
+    dome.material = redMat;
+    shadows.addShadowCaster(dome);
+
+    const rim = MeshBuilder.CreateTorus(
+      `${config.id}-rim`,
+      { diameter: config.radius * 1.95, thickness: 0.28, tessellation: 20 },
+      scene
+    );
+    rim.parent = this.root;
+    rim.position.y = -0.1;
+    rim.material = greenMat;
+
+    for (let i = 0; i < 6; i += 1) {
+      const a = (i / 6) * Math.PI * 2;
+      const spike = MeshBuilder.CreateCylinder(
+        `${config.id}-spike-${i}`,
+        { diameterTop: 0, diameterBottom: 0.36, height: 0.58, tessellation: 8 },
+        scene
+      );
+      spike.parent = this.root;
+      spike.position = new Vector3(Math.cos(a) * config.radius * 0.85, 0.25, Math.sin(a) * config.radius * 0.85);
+      spike.rotation.z = -Math.cos(a) * 0.95;
+      spike.rotation.x = Math.sin(a) * 0.95;
+      spike.material = spikeMat;
+    }
+  }
+
+  update(elapsedSeconds: number, netState?: InterpolatedObstacleState): void {
+    if (netState) {
+      this.root.setEnabled(netState.active);
+      this.root.position.set(netState.position.x, netState.position.y, netState.position.z);
+      return;
+    }
+    const amp = this.config.driftAmplitude ?? 3.5;
+    const speed = this.config.driftSpeed ?? 1.6;
+    const axis = this.config.driftAxis ?? { x: 0, z: 1 };
+    const axisLen = Math.hypot(axis.x, axis.z) || 1;
+    const offset = Math.sin(elapsedSeconds * speed + (this.config.phaseOffset ?? 0)) * amp;
+    this.root.position.set(
+      this.config.position.x + (axis.x / axisLen) * offset,
+      this.config.position.y,
+      this.config.position.z + (axis.z / axisLen) * offset
+    );
+  }
+
+  dispose(): void {
+    this.root.dispose(false, true);
+  }
+}
+
+export class CurvedSpikeLogVisual implements ClientObstacleVisual {
+  readonly id: string;
+  readonly type = 'curved_spike_log' as const;
+  readonly root: TransformNode;
+
+  constructor(
+    readonly config: CurvedSpikeLogConfig,
+    scene: Scene,
+    shadows: ShadowGenerator
+  ) {
+    this.id = config.id;
+    this.root = new TransformNode(`obstacle-${config.id}`, scene);
+    this.root.position = new Vector3(config.position.x, config.position.y, config.position.z);
+    this.root.rotation.y = config.rotationY ?? 0;
+
+    const tubeRadius = config.tubeRadius ?? 0.55;
+    const pinkMat = makeMaterial(scene, `${config.id}-pink-mat`, '#ec4899', '#831843');
+    const spikeMat = makeMaterial(scene, `${config.id}-spike-mat`, '#f8fafc', '#94a3b8');
+
+    const path: Vector3[] = [];
+    const steps = 11;
+    for (let i = 0; i < steps; i += 1) {
+      const t = i / (steps - 1) - 0.5;
+      const a = t * config.arcAngleRad;
+      path.push(new Vector3(Math.sin(a) * config.arcRadius, 0, (Math.cos(a) - 1) * config.arcRadius));
+    }
+    const log = MeshBuilder.CreateTube(
+      `${config.id}-tube`,
+      { path, radius: tubeRadius, tessellation: 10 },
+      scene
+    );
+    log.parent = this.root;
+    log.material = pinkMat;
+    shadows.addShadowCaster(log);
+
+    for (let i = 1; i < steps - 1; i += 1) {
+      const pt = path[i]!;
+      const spike = MeshBuilder.CreateCylinder(
+        `${config.id}-spike-${i}`,
+        { diameterTop: 0, diameterBottom: 0.34, height: 0.6, tessellation: 8 },
+        scene
+      );
+      spike.parent = this.root;
+      spike.position = new Vector3(pt.x, tubeRadius * 0.85, pt.z);
+      spike.material = spikeMat;
+    }
+  }
+
+  update(_elapsedSeconds: number, netState?: InterpolatedObstacleState): void {
+    if (netState) this.root.setEnabled(netState.active);
+  }
+
+  dispose(): void {
+    this.root.dispose(false, true);
+  }
+}
+
 export function createClientObstacleVisual(
   config: ObstacleConfig,
   scene: Scene,
@@ -1120,6 +1254,10 @@ export function createClientObstacleVisual(
       return new TimedDoorsVisual(config, scene, shadows);
     case 'whirlpool_button_arena':
       return new WhirlpoolButtonArenaVisual(config, scene);
+    case 'patrol_mine':
+      return new PatrolMineVisual(config, scene, shadows);
+    case 'curved_spike_log':
+      return new CurvedSpikeLogVisual(config, scene, shadows);
   }
 }
 

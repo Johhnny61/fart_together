@@ -21,6 +21,7 @@ export interface SimulationPlayer {
 
 export interface SimulationStepResult {
   lethalObstacleId?: string;
+  superBoostActive?: boolean;
 }
 
 function yawPitchQuat(yaw: number, pitch: number): { x: number; y: number; z: number; w: number } {
@@ -41,6 +42,9 @@ export class RaftSimulation {
   private floorBodies: RAPIER.RigidBody[] = [];
   private trackSegments: readonly TrackSegmentConfig[];
   private elapsedSeconds = 0;
+  private superBoostRemaining = 0;
+  private readonly prevGasByPlayer = new Map<string, boolean>();
+  private readonly tapHistoryByPlayer = new Map<string, number[]>();
   private disposed = false;
 
   constructor(
@@ -87,11 +91,37 @@ export class RaftSimulation {
     if (this.disposed) return {};
     const dt = GAME_CONFIG.simulation.fixedTimeStepSeconds;
     this.elapsedSeconds += dt;
+    this.superBoostRemaining = Math.max(0, this.superBoostRemaining - dt);
 
-    for (const player of players) {
+    const playerList = Array.from(players);
+    let activeGasCount = 0;
+    const tapWindowSec = GAME_CONFIG.gas.superBoostTapWindowMs / 1000;
+    for (const player of playerList) {
+      const wasGas = this.prevGasByPlayer.get(player.id) ?? false;
+      if (player.input.gas) {
+        activeGasCount += 1;
+        if (!wasGas) {
+          const history = (this.tapHistoryByPlayer.get(player.id) ?? []).filter(
+            (t) => this.elapsedSeconds - t <= tapWindowSec
+          );
+          history.push(this.elapsedSeconds);
+          this.tapHistoryByPlayer.set(player.id, history);
+          if (history.length >= 3) {
+            this.superBoostRemaining = GAME_CONFIG.gas.superBoostDurationMs / 1000;
+            this.tapHistoryByPlayer.set(player.id, []);
+          }
+        }
+      }
+      this.prevGasByPlayer.set(player.id, player.input.gas);
+    }
+
+    const superBoostActive = activeGasCount >= 2 || this.superBoostRemaining > 0;
+    const boostMult = superBoostActive ? GAME_CONFIG.gas.superBoostMultiplier : 1;
+
+    for (const player of playerList) {
       if (!player.input.gas) continue;
       const reaction = radialGasReaction(player.orbitAngle);
-      const magnitude = GAME_CONFIG.gas.impulsePerSecond * dt;
+      const magnitude = GAME_CONFIG.gas.impulsePerSecond * boostMult * dt;
       const localPoint = {
         x: Math.cos(player.orbitAngle) * GAME_CONFIG.character.seatRadius,
         y: 0,
@@ -126,7 +156,7 @@ export class RaftSimulation {
     this.limitVelocity(this.body.angvel(), GAME_CONFIG.raft.maxAngularSpeed, (velocity) =>
       this.body.setAngvel(velocity, true)
     );
-    return { lethalObstacleId };
+    return { lethalObstacleId, superBoostActive };
   }
 
   dispose(): void {
@@ -217,6 +247,7 @@ export class RaftSimulation {
     }
 
     for (let i = 0; i < segments.length; i += 1) {
+      if (segments[i]!.edgeType === 'jump_gap') continue;
       const l0 = i * 2;
       const r0 = i * 2 + 1;
       const l1 = (i + 1) * 2;
@@ -298,10 +329,13 @@ export class RaftSimulation {
       const lateralDist = Math.hypot(pos.x - projX, pos.z - projZ);
       if (lateralDist <= seg.width * 0.55) {
         const horizLen = Math.sqrt(horizSq);
-        // Gentle downstream aqueduct current; stronger on downhill waterfalls
-        const slopeBoost = dy < -0.5 ? 24 : 8;
+        const slope = dy / horizLen;
+        // 1.8x faster base current + slope gravity (accelerates downhills, pulls back uphills)
+        const baseCurrent = 14.5;
+        const slopeGravity = slope < 0 ? Math.abs(slope) * 125 : -slope * 155;
+        const netFlow = baseCurrent + slopeGravity;
         this.body.applyImpulse(
-          { x: (dx / horizLen) * slopeBoost * dt, y: 0, z: (dz / horizLen) * slopeBoost * dt },
+          { x: (dx / horizLen) * netFlow * dt, y: 0, z: (dz / horizLen) * netFlow * dt },
           true
         );
         break;

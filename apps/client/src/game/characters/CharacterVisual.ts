@@ -9,6 +9,7 @@ import {
   TransformNode,
   Vector3
 } from '@babylonjs/core';
+import type { HippoHat } from '@fart-together/shared';
 import { CHARACTER_PALETTE, type CharacterConfig } from './CharacterConfig';
 import {
   calculateCharacterPosition,
@@ -42,6 +43,7 @@ export class CharacterVisual {
   readonly playerAnchor: TransformNode;
   readonly hippoModelPivot: TransformNode;
   private gasActive = false;
+  private superBoost = false;
   private gasTime = 0;
   private animationTime = 0;
   private readonly gasPuffs: Mesh[] = [];
@@ -53,6 +55,8 @@ export class CharacterVisual {
   private readonly earNodes: Mesh[] = [];
   private model?: CharacterModelInstance;
   private moving = false;
+  private hatNode?: TransformNode;
+  private currentHat: HippoHat = 'none';
   private dead = false;
   private deathTime = 0;
   private strafeDirection = 0;
@@ -114,6 +118,108 @@ export class CharacterVisual {
     this.gasActive = active;
     this.gasPuffs.forEach((puff) => puff.setEnabled(active));
     this.updateModelMotion();
+  }
+
+  setSuperBoost(active: boolean): void {
+    this.superBoost = active;
+  }
+
+  setHat(hat: HippoHat): void {
+    if (this.currentHat === hat) return;
+    this.currentHat = hat;
+    this.hatNode?.dispose(false, true);
+    this.hatNode = undefined;
+    if (hat === 'none' || !this.headNode) return;
+
+    const root = new TransformNode(`hippo-hat-${this.config.id}-${hat}`, this.scene);
+    root.parent = this.headNode;
+    this.hatNode = root;
+
+    if (hat === 'crown') {
+      const mat = new StandardMaterial(`hat-crown-${this.config.id}`, this.scene);
+      mat.diffuseColor = Color3.FromHexString('#facc15');
+      mat.emissiveColor = new Color3(0.25, 0.18, 0.02);
+      const band = MeshBuilder.CreateCylinder(
+        `hat-crown-band-${this.config.id}`,
+        { diameter: 0.42, height: 0.16, tessellation: 12 },
+        this.scene
+      );
+      band.parent = root;
+      band.position.y = 0.36;
+      band.material = mat;
+      for (let i = 0; i < 3; i += 1) {
+        const a = (i / 3) * Math.PI * 2;
+        const tip = MeshBuilder.CreateCylinder(
+          `hat-crown-tip-${this.config.id}-${i}`,
+          { diameterTop: 0, diameterBottom: 0.12, height: 0.18, tessellation: 6 },
+          this.scene
+        );
+        tip.parent = root;
+        tip.position = new Vector3(Math.cos(a) * 0.15, 0.48, Math.sin(a) * 0.15);
+        tip.material = mat;
+      }
+    } else if (hat === 'duck') {
+      const yellowMat = new StandardMaterial(`hat-duck-${this.config.id}`, this.scene);
+      yellowMat.diffuseColor = Color3.FromHexString('#fde047');
+      const orangeMat = new StandardMaterial(`hat-duck-beak-${this.config.id}`, this.scene);
+      orangeMat.diffuseColor = Color3.FromHexString('#f97316');
+      const body = MeshBuilder.CreateSphere(`hat-duck-body-${this.config.id}`, { diameter: 0.34, segments: 10 }, this.scene);
+      body.parent = root;
+      body.position = new Vector3(0, 0.42, 0);
+      body.scaling = new Vector3(0.95, 0.85, 1.2);
+      body.material = yellowMat;
+      const head = MeshBuilder.CreateSphere(`hat-duck-head-${this.config.id}`, { diameter: 0.22, segments: 10 }, this.scene);
+      head.parent = root;
+      head.position = new Vector3(0, 0.56, 0.12);
+      head.material = yellowMat;
+      const beak = MeshBuilder.CreateBox(`hat-duck-beak-${this.config.id}`, { width: 0.12, height: 0.05, depth: 0.1 }, this.scene);
+      beak.parent = root;
+      beak.position = new Vector3(0, 0.54, 0.24);
+      beak.material = orangeMat;
+    } else if (hat === 'pirate') {
+      const darkMat = new StandardMaterial(`hat-pirate-${this.config.id}`, this.scene);
+      darkMat.diffuseColor = Color3.FromHexString('#1e293b');
+      const goldMat = new StandardMaterial(`hat-pirate-trim-${this.config.id}`, this.scene);
+      goldMat.diffuseColor = Color3.FromHexString('#facc15');
+      const brim = MeshBuilder.CreateCylinder(
+        `hat-pirate-brim-${this.config.id}`,
+        { diameter: 0.72, height: 0.08, tessellation: 6 },
+        this.scene
+      );
+      brim.parent = root;
+      brim.position.y = 0.36;
+      brim.material = darkMat;
+      const crown = MeshBuilder.CreateCylinder(
+        `hat-pirate-crown-${this.config.id}`,
+        { diameterTop: 0.36, diameterBottom: 0.46, height: 0.24, tessellation: 10 },
+        this.scene
+      );
+      crown.parent = root;
+      crown.position.y = 0.48;
+      crown.material = goldMat;
+    } else if (hat === 'glasses') {
+      const frameMat = new StandardMaterial(`hat-glasses-${this.config.id}`, this.scene);
+      frameMat.diffuseColor = Color3.FromHexString('#0f172a');
+      frameMat.emissiveColor = new Color3(0.05, 0.2, 0.35);
+      [-0.14, 0.14].forEach((x, idx) => {
+        const lens = MeshBuilder.CreateBox(
+          `hat-lens-${this.config.id}-${idx}`,
+          { width: 0.2, height: 0.12, depth: 0.06 },
+          this.scene
+        );
+        lens.parent = root;
+        lens.position = new Vector3(x, 0.1, 0.36);
+        lens.material = frameMat;
+      });
+      const bridge = MeshBuilder.CreateBox(
+        `hat-bridge-${this.config.id}`,
+        { width: 0.14, height: 0.04, depth: 0.05 },
+        this.scene
+      );
+      bridge.parent = root;
+      bridge.position = new Vector3(0, 0.12, 0.36);
+      bridge.material = frameMat;
+    }
   }
 
   setMoving(active: boolean, strafeSign = this.strafeDirection): void {
@@ -207,12 +313,14 @@ export class CharacterVisual {
     if (!this.gasActive) return;
     this.gasTime += deltaSeconds;
     // Local -Z of playerAnchor is strictly outwardDir = normalize(anchorPos - raftCenter).
+    const jetReach = this.superBoost ? 1.85 : 1.05;
+    const puffGain = this.superBoost ? 1.6 : 1.0;
     this.gasPuffs.forEach((puff, index) => {
-      const phase = (this.gasTime * 7 + index * 0.31) % 1;
+      const phase = (this.gasTime * (this.superBoost ? 10 : 7) + index * 0.31) % 1;
       puff.position.x = Math.sin(this.gasTime * 11 + index * 2) * 0.08 * phase;
-      puff.position.z = -(TAIL_GAS_OFFSET + phase * 1.05);
+      puff.position.z = -(TAIL_GAS_OFFSET + phase * jetReach);
       puff.position.y = 0.39 + Math.sin(this.gasTime * 16 + index) * 0.06;
-      const scale = 0.45 + phase * 1.15;
+      const scale = (0.45 + phase * 1.15) * puffGain;
       puff.scaling.copyFromFloats(scale, scale, scale);
     });
   }

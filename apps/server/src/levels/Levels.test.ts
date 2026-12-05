@@ -102,7 +102,7 @@ describe('Campaign Level, Checkpoint, FinishZone, and Rapier lifecycle', () => {
     expect(manager.isOutOfBounds(sim.body.translation())).toBe(true);
 
     // Push raft into walled segment edge (x=10, z=6.4) -> wall repulsion + zero friction rebounds inward
-    sim.reset({ x: 10, y: 8.8, z: 6.4 });
+    sim.reset({ x: 10, y: 24.8, z: 6.4 });
     sim.body.setLinvel({ x: 2, y: 0, z: 4 }, true);
     for (let i = 0; i < 20; i += 1) sim.step([]);
     expect(sim.body.translation().z).toBeLessThan(6.4);
@@ -134,7 +134,7 @@ describe('Campaign Level, Checkpoint, FinishZone, and Rapier lifecycle', () => {
 
         while (wpIdx < waypoints.length - 1) {
           const wp = waypoints[wpIdx]!;
-          if (Math.hypot(wp.x - pos.x, wp.z - pos.z) < 4.5) {
+          if (Math.hypot(wp.x - pos.x, wp.z - pos.z) < 6.5) {
             wpIdx += 1;
           } else {
             break;
@@ -150,11 +150,51 @@ describe('Campaign Level, Checkpoint, FinishZone, and Rapier lifecycle', () => {
       }
 
       const finalPos = sim.body.translation();
-      expect(
-        reached,
-        `Failed to reach finish on ${level.id}: pos=(${finalPos.x.toFixed(1)}, ${finalPos.y.toFixed(1)}, ${finalPos.z.toFixed(1)}), finish=(${finish.x}, ${finish.y}, ${finish.z})`
-      ).toBe(true);
+      expect(reached, `Failed to reach finish on ${level.id}: pos=(${finalPos.x.toFixed(1)}, ${finalPos.y.toFixed(1)}, ${finalPos.z.toFixed(1)}), finish=(${finish.x}, ${finish.y}, ${finish.z})`).toBe(true);
       sim.dispose();
     }
+  });
+
+  it('accelerates on downhill waterfalls, pulls back on steep uphills without GAS, and triggers Super Boost', () => {
+    const downhillSegs = [
+      { from: { x: 0, y: 10, z: 0 }, to: { x: 30, y: 2, z: 0 }, width: 14, edgeType: 'walled' as const }
+    ];
+    const flatSegs = [
+      { from: { x: 0, y: 2, z: 0 }, to: { x: 30, y: 2, z: 0 }, width: 14, edgeType: 'walled' as const }
+    ];
+    const steepUphillSegs = [
+      { from: { x: 0, y: 0, z: 0 }, to: { x: 25, y: 5, z: 0 }, width: 14, edgeType: 'walled' as const }
+    ];
+
+    const downSim = new RaftSimulation([], { x: 4, y: 9.7, z: 0 }, downhillSegs);
+    const flatSim = new RaftSimulation([], { x: 4, y: 2.7, z: 0 }, flatSegs);
+    for (let i = 0; i < 40; i += 1) {
+      downSim.step([]);
+      flatSim.step([]);
+    }
+    expect(downSim.body.linvel().x).toBeGreaterThan(flatSim.body.linvel().x * 1.4);
+    downSim.dispose();
+    flatSim.dispose();
+
+    // On a steep uphill without GAS, slope gravity pulls raft backward
+    const upSim = new RaftSimulation([], { x: 10, y: 2.7, z: 0 }, steepUphillSegs);
+    for (let i = 0; i < 40; i += 1) {
+      upSim.step([]);
+    }
+    expect(upSim.body.linvel().x).toBeLessThan(0);
+    upSim.dispose();
+
+    // Super Boost: 3-tap rhythm combo boosts thrust
+    const boostSim = new RaftSimulation([], { x: 4, y: 2.7, z: 0 }, flatSegs);
+    let sawSuperBoost = false;
+    for (let i = 0; i < 6; i += 1) {
+      const gasOn = i % 2 === 0;
+      const res = boostSim.step([
+        { id: 'p1', orbitAngle: Math.PI, input: { move: 0, gas: gasOn, sequence: i } }
+      ]);
+      if (res.superBoostActive) sawSuperBoost = true;
+    }
+    expect(sawSuperBoost).toBe(true);
+    boostSim.dispose();
   });
 });

@@ -10,6 +10,8 @@ export type RoomPhase =
   | 'LEVEL_COMPLETE'
   | 'CAMPAIGN_COMPLETE';
 export type PlayerColor = 'red' | 'blue' | 'green' | 'yellow';
+export type HippoHat = 'none' | 'crown' | 'duck' | 'pirate' | 'glasses';
+export type MedalTier = 'gold' | 'silver' | 'bronze' | 'none';
 export type PlayerStatus = 'connected' | 'disconnected' | 'dead' | 'finished';
 
 export interface RoomSummary {
@@ -28,6 +30,7 @@ export interface ServerHealth {
 export interface JoinGameOptions {
   nickname?: string;
   levelId?: string;
+  hat?: HippoHat;
 }
 
 export interface PlayerInputCommand {
@@ -53,6 +56,7 @@ export const CLIENT_MESSAGE = {
   start: 'start',
   ready: 'ready',
   selectLevel: 'select_level',
+  selectHat: 'select_hat',
   nextLevel: 'next_level',
   restartCampaign: 'restart_campaign'
 } as const;
@@ -107,7 +111,9 @@ export type ObstacleType =
   | 'spinning_cross'
   | 'pendulum_hammer'
   | 'whirlpool_button_arena'
-  | 'timed_doors';
+  | 'timed_doors'
+  | 'patrol_mine'
+  | 'curved_spike_log';
 
 export interface BaseObstacleConfig {
   id: string;
@@ -252,6 +258,24 @@ export interface TimedDoorsConfig extends BaseObstacleConfig {
   depth: number;
   openGap: number;
   openDurationSeconds?: number;
+  cycleSeconds?: number;
+}
+
+export interface PatrolMineConfig extends BaseObstacleConfig {
+  type: 'patrol_mine';
+  radius: number;
+  driftAxis?: { x: number; z: number };
+  driftAmplitude?: number;
+  driftSpeed?: number;
+  phaseOffset?: number;
+}
+
+export interface CurvedSpikeLogConfig extends BaseObstacleConfig {
+  type: 'curved_spike_log';
+  arcRadius: number;
+  arcAngleRad: number;
+  tubeRadius?: number;
+  lethal?: boolean;
 }
 
 export type ObstacleConfig =
@@ -271,9 +295,11 @@ export type ObstacleConfig =
   | SpinningCrossConfig
   | PendulumHammerConfig
   | WhirlpoolButtonArenaConfig
-  | TimedDoorsConfig;
+  | TimedDoorsConfig
+  | PatrolMineConfig
+  | CurvedSpikeLogConfig;
 
-export type TrackEdgeType = 'walled' | 'open_drop';
+export type TrackEdgeType = 'walled' | 'open_drop' | 'jump_gap';
 
 export interface TrackWaypoint {
   x: number;
@@ -318,6 +344,12 @@ export interface DifficultyConfig {
   respawnDelayMs: number;
 }
 
+export interface MedalTimesConfig {
+  gold: number;
+  silver: number;
+  bronze: number;
+}
+
 export interface LevelConfig {
   id: string;
   name: string;
@@ -331,6 +363,7 @@ export interface LevelConfig {
   finishZone: FinishZoneConfig;
   obstacles: readonly ObstacleConfig[];
   difficulty: DifficultyConfig;
+  medalTimes?: MedalTimesConfig;
 }
 
 export interface SharedVec3 {

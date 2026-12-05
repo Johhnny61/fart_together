@@ -82,6 +82,10 @@ export class CharacterManager {
     this.characters.get(id)?.setGasActive(active);
   }
 
+  setCharacterSuperBoost(id: string, active: boolean): void {
+    this.characters.get(id)?.setSuperBoost(active);
+  }
+
   setCharacterMoving(id: string, active: boolean): void {
     this.characters.get(id)?.setMoving(active);
   }
@@ -117,6 +121,7 @@ export class CharacterManager {
         this.characters.set(player.id, visual);
         if (this.modelProvider) void visual.replaceModel(this.modelProvider);
       }
+      visual.setHat(player.hat ?? 'none');
       visual.setDead(player.status === 'dead');
       visual.root.setEnabled(player.status !== 'disconnected');
     });

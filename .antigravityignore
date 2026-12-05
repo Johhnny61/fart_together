@@ -1,0 +1,66 @@
+# Dependencies & package manager caches
+node_modules/
+.pnpm-store/
+.npm/
+.yarn/
+
+# Lockfiles
+pnpm-lock.yaml
+package-lock.json
+yarn.lock
+bun.lockb
+
+# Build outputs & compilation artifacts
+dist/
+build/
+out/
+.vite/
+.turbo/
+.next/
+.cache/
+*.tsbuildinfo
+
+# Test & coverage reports
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+
+# Logs & temporary files
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.DS_Store
+Thumbs.db
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Minified bundles, source maps & heavy binary assets
+*.min.js
+*.min.css
+*.map
+*.glb
+*.gltf
+*.bin
+*.wasm
+*.png
+*.jpg
+*.jpeg
+*.webp
+*.mp3
+*.wav
+*.ogg
+*.mp4
+*.mov
+*.zip
+
+# Git & IDE internals
+.git/
+.idea/
+.vscode/

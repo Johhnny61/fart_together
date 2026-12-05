@@ -6,8 +6,10 @@ import type {
   MovingGatesConfig,
   ObstacleConfig,
   ObstacleType,
+  PatrolMineConfig,
   PendulumConfig,
   PendulumHammerConfig,
+  CurvedSpikeLogConfig,
   RockConfig,
   SafeWallConfig,
   SharedVec3,
@@ -916,9 +918,13 @@ export class TimedDoorsObstacle implements ServerObstacle {
     this.openTimer = Math.max(this.openTimer, durationSeconds ?? this.config.openDurationSeconds ?? 10);
   }
 
-  update(_elapsedSeconds: number, dt: number): ObstacleStepResult {
+  update(elapsedSeconds: number, dt: number): ObstacleStepResult {
     if (!this.state.active) return {};
-    if (this.openTimer > 0) {
+    if (this.config.cycleSeconds && this.config.cycleSeconds > 0 && this.openTimer <= 0) {
+      const cycle = Math.max(0.8, this.config.cycleSeconds);
+      const phase = (elapsedSeconds / cycle) * Math.PI * 2;
+      this.state.openProgress = 0.5 - 0.5 * Math.cos(phase);
+    } else if (this.openTimer > 0) {
       this.openTimer = Math.max(0, this.openTimer - dt);
       this.state.openProgress = Math.min(1, this.state.openProgress + dt * 2.5);
     } else {
@@ -1008,6 +1014,124 @@ export class WhirlpoolButtonArenaObstacle implements ServerObstacle {
   dispose(): void {}
 }
 
+export class PatrolMineObstacle implements ServerObstacle {
+  readonly id: string;
+  readonly type = 'patrol_mine' as const;
+  readonly state: ServerObstacleState;
+  private readonly body: RAPIER.RigidBody;
+
+  constructor(
+    readonly config: PatrolMineConfig,
+    private readonly world: RAPIER.World
+  ) {
+    this.id = config.id;
+    this.state = {
+      position: { ...config.position },
+      rotationY: config.rotationY ?? 0,
+      openProgress: 0,
+      active: true
+    };
+    this.body = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
+        config.position.x,
+        config.position.y,
+        config.position.z
+      )
+    );
+    this.world.createCollider(RAPIER.ColliderDesc.ball(config.radius).setSensor(true), this.body);
+  }
+
+  update(elapsedSeconds: number, _dt: number, raftBody: RAPIER.RigidBody, raftRadius: number): ObstacleStepResult {
+    if (!this.state.active) return {};
+    const amp = this.config.driftAmplitude ?? 3.5;
+    const speed = this.config.driftSpeed ?? 1.6;
+    const axis = this.config.driftAxis ?? { x: 0, z: 1 };
+    const axisLen = Math.hypot(axis.x, axis.z) || 1;
+    const offset = Math.sin(elapsedSeconds * speed + (this.config.phaseOffset ?? 0)) * amp;
+    const x = this.config.position.x + (axis.x / axisLen) * offset;
+    const z = this.config.position.z + (axis.z / axisLen) * offset;
+    this.state.position.x = x;
+    this.state.position.z = z;
+    this.body.setNextKinematicTranslation({ x, y: this.config.position.y, z });
+
+    const pos = raftBody.translation();
+    if (Math.abs(pos.y - this.config.position.y) > 2.4) return {};
+    const hitDist = raftRadius + this.config.radius * 0.88;
+    const dx = pos.x - x;
+    const dz = pos.z - z;
+    return dx * dx + dz * dz <= hitDist * hitDist ? { lethalHit: true } : {};
+  }
+
+  dispose(): void {
+    this.world.removeRigidBody(this.body);
+  }
+}
+
+export class CurvedSpikeLogObstacle implements ServerObstacle {
+  readonly id: string;
+  readonly type = 'curved_spike_log' as const;
+  readonly state: ServerObstacleState;
+  private readonly body: RAPIER.RigidBody;
+  private readonly samplePoints: Array<{ x: number; z: number }>;
+
+  constructor(
+    readonly config: CurvedSpikeLogConfig,
+    private readonly world: RAPIER.World
+  ) {
+    this.id = config.id;
+    const yaw = config.rotationY ?? 0;
+    this.state = {
+      position: { ...config.position },
+      rotationY: yaw,
+      openProgress: 0,
+      active: true
+    };
+    const tubeRadius = config.tubeRadius ?? 0.55;
+    this.body = this.world.createRigidBody(
+      RAPIER.RigidBodyDesc.fixed().setTranslation(config.position.x, config.position.y, config.position.z)
+    );
+    this.samplePoints = [];
+    const steps = 7;
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+    for (let i = 0; i < steps; i += 1) {
+      const t = i / (steps - 1) - 0.5;
+      const a = t * config.arcAngleRad;
+      const lx = Math.sin(a) * config.arcRadius;
+      const lz = (Math.cos(a) - 1) * config.arcRadius;
+      const wx = config.position.x + lx * cosY + lz * sinY;
+      const wz = config.position.z - lx * sinY + lz * cosY;
+      this.samplePoints.push({ x: wx, z: wz });
+      this.world.createCollider(
+        RAPIER.ColliderDesc.ball(tubeRadius)
+          .setTranslation(wx - config.position.x, 0, wz - config.position.z)
+          .setSensor(true),
+        this.body
+      );
+    }
+  }
+
+  update(_elapsedSeconds: number, _dt: number, raftBody: RAPIER.RigidBody, raftRadius: number): ObstacleStepResult {
+    if (!this.state.active || this.config.lethal === false) return {};
+    const pos = raftBody.translation();
+    if (Math.abs(pos.y - this.config.position.y) > 2.4) return {};
+    const hitDist = raftRadius + (this.config.tubeRadius ?? 0.55) * 0.9;
+    const hitDistSq = hitDist * hitDist;
+    for (const pt of this.samplePoints) {
+      const dx = pos.x - pt.x;
+      const dz = pos.z - pt.z;
+      if (dx * dx + dz * dz <= hitDistSq) {
+        return { lethalHit: true };
+      }
+    }
+    return {};
+  }
+
+  dispose(): void {
+    this.world.removeRigidBody(this.body);
+  }
+}
+
 export function createServerObstacle(
   config: ObstacleConfig,
   world: RAPIER.World,
@@ -1048,5 +1172,9 @@ export function createServerObstacle(
       return new TimedDoorsObstacle(config, world);
     case 'whirlpool_button_arena':
       return new WhirlpoolButtonArenaObstacle(config, context);
+    case 'patrol_mine':
+      return new PatrolMineObstacle(config, world);
+    case 'curved_spike_log':
+      return new CurvedSpikeLogObstacle(config, world);
   }
 }

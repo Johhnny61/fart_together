@@ -17,7 +17,7 @@ interface CrossSection {
   right: Vector3;
   underLeft: Vector3;
   underRight: Vector3;
-  edgeType: 'walled' | 'open_drop';
+  edgeType: 'walled' | 'open_drop' | 'jump_gap';
 }
 
 function buildCrossSections(segments: readonly TrackSegmentConfig[]): CrossSection[] {
@@ -109,40 +109,51 @@ export class LevelVisuals {
 
     const sections = buildCrossSections(level.trackGeometry.segments);
     if (sections.length >= 2) {
-      // Seamless water ribbon along the spline
-      const waterRibbon = MeshBuilder.CreateRibbon(
-        `aqueduct-water-ribbon-${level.id}`,
-        {
-          pathArray: [
-            sections.map((s) => s.left),
-            sections.map((s) => s.right)
-          ],
-          sideOrientation: Mesh.DOUBLESIDE
-        },
-        scene
-      );
-      waterRibbon.parent = this.root;
-      waterRibbon.material = waterMat;
-      waterRibbon.receiveShadows = true;
-      this.finalizeTrackMesh(waterRibbon);
+      // Split water & trough ribbons across jump_gap runs so gaps are visually open!
+      let runStart = -1;
+      for (let i = 0; i <= level.trackGeometry.segments.length; i += 1) {
+        const isGap = i === level.trackGeometry.segments.length || level.trackGeometry.segments[i]!.edgeType === 'jump_gap';
+        if (!isGap && runStart === -1) {
+          runStart = i;
+        } else if (isGap && runStart !== -1) {
+          const slice = sections.slice(runStart, i + 1);
+          if (slice.length >= 2) {
+            const waterRibbon = MeshBuilder.CreateRibbon(
+              `aqueduct-water-ribbon-${level.id}-${runStart}`,
+              {
+                pathArray: [
+                  slice.map((s) => s.left),
+                  slice.map((s) => s.right)
+                ],
+                sideOrientation: Mesh.DOUBLESIDE
+              },
+              scene
+            );
+            waterRibbon.parent = this.root;
+            waterRibbon.material = waterMat;
+            waterRibbon.receiveShadows = true;
+            this.finalizeTrackMesh(waterRibbon);
 
-      // Seamless terracotta trough cradling the water
-      const troughRibbon = MeshBuilder.CreateRibbon(
-        `aqueduct-trough-ribbon-${level.id}`,
-        {
-          pathArray: [
-            sections.map((s) => s.left.add(new Vector3(0, -0.1, 0))),
-            sections.map((s) => s.underLeft),
-            sections.map((s) => s.underRight),
-            sections.map((s) => s.right.add(new Vector3(0, -0.1, 0)))
-          ],
-          sideOrientation: Mesh.DOUBLESIDE
-        },
-        scene
-      );
-      troughRibbon.parent = this.root;
-      troughRibbon.material = hullMat;
-      this.finalizeTrackMesh(troughRibbon);
+            const troughRibbon = MeshBuilder.CreateRibbon(
+              `aqueduct-trough-ribbon-${level.id}-${runStart}`,
+              {
+                pathArray: [
+                  slice.map((s) => s.left.add(new Vector3(0, -0.1, 0))),
+                  slice.map((s) => s.underLeft),
+                  slice.map((s) => s.underRight),
+                  slice.map((s) => s.right.add(new Vector3(0, -0.1, 0)))
+                ],
+                sideOrientation: Mesh.DOUBLESIDE
+              },
+              scene
+            );
+            troughRibbon.parent = this.root;
+            troughRibbon.material = hullMat;
+            this.finalizeTrackMesh(troughRibbon);
+          }
+          runStart = -1;
+        }
+      }
 
       // Seamless continuous green tubular bumpers & orange base on 'walled' runs
       this.buildWalledRails(level.id, sections, scene, bumperMat, hullMat, shadows);

@@ -238,6 +238,7 @@ export class ColliderDebugRenderer {
       vertices.push(px - nx * halfW, basePos.y, pz - nz * halfW);
     }
     for (let i = 0; i < segments.length; i += 1) {
+      if (segments[i]!.edgeType === 'jump_gap') continue;
       const l0 = i * 2;
       const r0 = i * 2 + 1;
       const l1 = (i + 1) * 2;
@@ -350,11 +351,31 @@ export class ColliderDebugRenderer {
           RAPIER.ColliderDesc.cuboid(cfg.length / 2, (cfg.height ?? 1.4) / 2, (cfg.depth ?? 0.95) / 2).setSensor(true),
           body
         );
-      } else if (cfg.type === 'spiked_shell_mine') {
+      } else if (cfg.type === 'spiked_shell_mine' || cfg.type === 'patrol_mine') {
         const body = world.createRigidBody(
           RAPIER.RigidBodyDesc.fixed().setTranslation(cfg.position.x, cfg.position.y, cfg.position.z)
         );
         world.createCollider(RAPIER.ColliderDesc.ball(cfg.radius).setSensor(true), body);
+      } else if (cfg.type === 'curved_spike_log') {
+        const yaw = cfg.rotationY ?? 0;
+        const tubeRadius = cfg.tubeRadius ?? 0.55;
+        const body = world.createRigidBody(
+          RAPIER.RigidBodyDesc.fixed().setTranslation(cfg.position.x, cfg.position.y, cfg.position.z)
+        );
+        const sinY = Math.sin(yaw);
+        const cosY = Math.cos(yaw);
+        for (let i = 0; i < 7; i += 1) {
+          const t = i / 6 - 0.5;
+          const a = t * cfg.arcAngleRad;
+          const lx = Math.sin(a) * cfg.arcRadius;
+          const lz = (Math.cos(a) - 1) * cfg.arcRadius;
+          const wx = lx * cosY + lz * sinY;
+          const wz = -lx * sinY + lz * cosY;
+          world.createCollider(
+            RAPIER.ColliderDesc.ball(tubeRadius).setTranslation(wx, 0, wz).setSensor(true),
+            body
+          );
+        }
       } else if (cfg.type === 'spinning_cross') {
         const body = world.createRigidBody(
           RAPIER.RigidBodyDesc.fixed()

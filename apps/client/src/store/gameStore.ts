@@ -1,8 +1,31 @@
 import { create } from 'zustand';
-import type { RoomPhase } from '@fart-together/shared';
+import type { HippoHat, MedalTier, RoomPhase } from '@fart-together/shared';
 import type { AudioVolumeSettings } from '../game/audio/AudioManager';
 import type { ConnectionStatus, NetworkPlayerMeta } from '../game/network/NetworkClient';
 import type { QualityLevel } from '../game/quality/QualityProfile';
+
+export interface LevelRecord {
+  bestMs: number;
+  medal: MedalTier;
+}
+
+const MEDAL_RANK: Record<MedalTier, number> = { none: 0, bronze: 1, silver: 2, gold: 3 };
+
+function loadStoredHat(): HippoHat {
+  if (typeof window === 'undefined') return 'none';
+  const raw = window.localStorage?.getItem('ft_hat');
+  return raw === 'crown' || raw === 'duck' || raw === 'pirate' || raw === 'glasses' ? raw : 'none';
+}
+
+function loadStoredRecords(): Record<string, LevelRecord> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage?.getItem('ft_records');
+    return raw ? (JSON.parse(raw) as Record<string, LevelRecord>) : {};
+  } catch {
+    return {};
+  }
+}
 
 export type ScreenMode = 'menu' | 'lobby' | 'playing';
 export type ModalKind = 'none' | 'settings' | 'how_to_play' | 'join_room' | 'pause';
@@ -12,6 +35,8 @@ interface GameStoreState {
   screen: ScreenMode;
   modal: ModalKind;
   nickname: string;
+  hat: HippoHat;
+  bestRecords: Record<string, LevelRecord>;
   connectionStatus: ConnectionStatus;
   roomId: string;
   sessionId: string;
@@ -38,6 +63,8 @@ interface GameStoreState {
   setScreen: (screen: ScreenMode) => void;
   setModal: (modal: ModalKind) => void;
   setNickname: (nickname: string) => void;
+  setHat: (hat: HippoHat) => void;
+  recordLevelCompletion: (levelId: string, elapsedMs: number, medal: MedalTier) => void;
   setConnectionStatus: (status: ConnectionStatus) => void;
   setRoomSnapshot: (snapshot: {
     roomId: string;
@@ -70,6 +97,8 @@ export const useGameStore = create<GameStoreState>((set) => ({
   screen: 'menu',
   modal: 'none',
   nickname: 'Hippo',
+  hat: loadStoredHat(),
+  bestRecords: loadStoredRecords(),
   connectionStatus: 'disconnected',
   roomId: '',
   sessionId: '',
@@ -102,6 +131,31 @@ export const useGameStore = create<GameStoreState>((set) => ({
   setScreen: (screen) => set({ screen }),
   setModal: (modal) => set({ modal }),
   setNickname: (nickname) => set({ nickname }),
+  setHat: (hat) => {
+    if (typeof window !== 'undefined') {
+      window.localStorage?.setItem('ft_hat', hat);
+    }
+    set({ hat });
+  },
+  recordLevelCompletion: (levelId, elapsedMs, medal) =>
+    set((state) => {
+      const prev = state.bestRecords[levelId];
+      const nextBestMs = prev ? Math.min(prev.bestMs, elapsedMs) : elapsedMs;
+      const nextMedal =
+        prev && MEDAL_RANK[prev.medal] > MEDAL_RANK[medal] ? prev.medal : medal;
+      const nextRecords = {
+        ...state.bestRecords,
+        [levelId]: { bestMs: nextBestMs, medal: nextMedal }
+      };
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage?.setItem('ft_records', JSON.stringify(nextRecords));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+      return { bestRecords: nextRecords };
+    }),
   setConnectionStatus: (connectionStatus) => set({ connectionStatus }),
   setRoomSnapshot: (snapshot) =>
     set({

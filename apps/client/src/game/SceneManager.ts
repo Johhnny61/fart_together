@@ -165,6 +165,10 @@ export class SceneManager {
     this.camera.triggerShake(0.15, 0.22);
   }
 
+  triggerSuperBoostRecoil(): void {
+    this.camera.triggerShake(0.28, 0.36);
+  }
+
   applyQualityProfile(level: QualityLevel): void {
     const profile = QUALITY_PROFILES[level];
     this.scene.getEngine().setHardwareScalingLevel(profile.hardwareScalingLevel);
@@ -195,12 +199,18 @@ export class SceneManager {
         );
         const localMove = this.input.getMoveAxis();
         const localId = this.networkClient.sessionId;
+        let activeGasPlayers = 0;
+        sampled.players.forEach((player) => {
+          if (player.gasActive) activeGasPlayers += 1;
+        });
+        const teamSuperBoost = activeGasPlayers >= 2;
         sampled.players.forEach((player, id) => {
           const isLocal = id === localId;
           const sign = isLocal ? (localMove > 0 ? 1 : localMove < 0 ? -1 : 0) : 0;
           this.characters.setCharacterOrbit(id, player.orbitAngle, sign);
           this.characters.setCharacterMoving(id, isLocal && sign !== 0);
           this.characters.setCharacterGasActive(id, player.gasActive);
+          this.characters.setCharacterSuperBoost(id, teamSuperBoost);
         });
         this.obstacles.update(this.elapsedSeconds, sampled.obstacles);
       } else {

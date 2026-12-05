@@ -5,6 +5,7 @@ import {
   PROTOCOL_VERSION,
   SERVER_EVENT,
   characterOrbitAngle,
+  type HippoHat,
   type JoinGameOptions,
   type PlayerColor,
   type PlayerInputCommand,
@@ -19,6 +20,7 @@ import { RaftSimulation } from '../simulation/RaftSimulation.js';
 import { createGameState, GameState, ObstacleState, PlayerState, setVec3 } from '../state/GameState.js';
 
 const COLORS: readonly PlayerColor[] = ['red', 'blue', 'green', 'yellow'];
+const VALID_HATS: readonly HippoHat[] = ['none', 'crown', 'duck', 'pirate', 'glasses'];
 const RECONNECT_GRACE_SECONDS = 15;
 const COUNTDOWN_DURATION_MS = 3000;
 const LEVEL_COMPLETE_DELAY_MS = 5000;
@@ -62,6 +64,7 @@ export class GameRoom extends Room<{ state: GameState }> {
     this.onMessage(CLIENT_MESSAGE.start, (_client, command: unknown) => this.startGame(command as StartGameCommand));
     this.onMessage(CLIENT_MESSAGE.ready, (client, command: unknown) => this.setReady(client, command));
     this.onMessage(CLIENT_MESSAGE.selectLevel, (_client, command: unknown) => this.selectLevel(command));
+    this.onMessage(CLIENT_MESSAGE.selectHat, (client, command: unknown) => this.selectHat(client, command));
     this.onMessage(CLIENT_MESSAGE.nextLevel, () => this.advanceToNextLevel(true));
     this.onMessage(CLIENT_MESSAGE.restartCampaign, () => this.restartCampaign());
   }
@@ -71,6 +74,7 @@ export class GameRoom extends Room<{ state: GameState }> {
     player.id = client.sessionId;
     player.nickname = sanitizeNickname(options.nickname) ?? `Hippo ${this.nextPlayerNumber++}`;
     player.color = this.assignColor();
+    player.hat = VALID_HATS.includes(options.hat as HippoHat) ? (options.hat as HippoHat) : 'none';
     player.slotIndex = this.assignSlotIndex();
     player.orbitAngle = characterOrbitAngle(player.slotIndex, GAME_CONFIG.room.maxPlayers);
     player.status = 'connected';
@@ -218,6 +222,15 @@ export class GameRoom extends Room<{ state: GameState }> {
     this.loadLevelIntoRoom(this.levelManager.availableLevels[0]!.id);
     this.state.phase = 'COUNTDOWN';
     this.state.countdownRemainingMs = COUNTDOWN_DURATION_MS;
+  }
+
+  private selectHat(client: Client, command: unknown): void {
+    const player = this.serverPlayers.get(client.sessionId);
+    if (!player || this.state.phase !== 'LOBBY' || !command || typeof command !== 'object') return;
+    const hat = (command as { hat?: unknown }).hat;
+    if (typeof hat === 'string' && VALID_HATS.includes(hat as HippoHat)) {
+      player.state.hat = hat as HippoHat;
+    }
   }
 
   private setReady(client: Client, command: unknown): void {

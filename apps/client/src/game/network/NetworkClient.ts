@@ -4,6 +4,7 @@ import {
   CLIENT_MESSAGE,
   SERVER_EVENT,
   type GameStartedEvent,
+  type HippoHat,
   type JoinGameOptions,
   type ObstacleType,
   type PlayerColor,
@@ -31,6 +32,7 @@ export interface NetworkPlayerMeta {
   id: string;
   nickname: string;
   color: PlayerColor;
+  hat?: HippoHat;
   slotIndex: number;
   status: PlayerStatus;
   ready: boolean;
@@ -186,6 +188,11 @@ export class NetworkClient {
     this.room.send(CLIENT_MESSAGE.selectLevel, { levelId });
   }
 
+  sendSelectHat(hat: HippoHat): void {
+    if (!this.room) return;
+    this.room.send(CLIENT_MESSAGE.selectHat, { hat });
+  }
+
   sendNextLevel(): void {
     if (!this.room) return;
     this.room.send(CLIENT_MESSAGE.nextLevel, {});
@@ -248,6 +255,7 @@ export class NetworkClient {
         id: player.id,
         nickname: player.nickname,
         color: player.color,
+        hat: (player as { hat?: HippoHat }).hat ?? 'none',
         slotIndex: player.slotIndex,
         status: player.status,
         ready: Boolean(player.ready),

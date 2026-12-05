@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { getLevelById } from '@fart-together/game-config';
-import { PROTOCOL_VERSION, SERVER_EVENT } from '@fart-together/shared';
+import { GAME_CONFIG, getLevelById } from '@fart-together/game-config';
+import { PROTOCOL_VERSION, SERVER_EVENT, type HippoHat, type MedalTier } from '@fart-together/shared';
 import { AudioManager, type AudioVolumeSettings } from './game/audio/AudioManager';
 import { EngineManager } from './game/EngineManager';
 import { InputManager } from './game/input/InputManager';
@@ -63,6 +63,17 @@ function GameShell() {
         setRoomSnapshot({ ...info, trackProgress });
         sceneRef.current?.syncNetworkPlayers(info.players);
         sceneRef.current?.setLevel(info.levelId, info.checkpointIndex);
+        if (info.phase === 'LEVEL_COMPLETE') {
+          const lvl = getLevelById(info.levelId);
+          const sec = info.levelElapsedMs / 1000;
+          let medal: MedalTier = 'none';
+          if (lvl.medalTimes) {
+            if (sec <= lvl.medalTimes.gold) medal = 'gold';
+            else if (sec <= lvl.medalTimes.silver) medal = 'silver';
+            else if (sec <= lvl.medalTimes.bronze) medal = 'bronze';
+          }
+          useGameStore.getState().recordLevelCompletion(info.levelId, info.levelElapsedMs, medal);
+        }
       },
       onGameEvent: (event) => {
         setLastEvent(event.type);
@@ -82,6 +93,8 @@ function GameShell() {
     let lastFpsUpdate = 0;
     let wasGasPressed = false;
     let lastTickMs = performance.now();
+    const gasTapTimes: number[] = [];
+    let superBoostUntil = 0;
 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.code === 'Escape' && useGameStore.getState().screen === 'playing') {
@@ -114,16 +127,29 @@ function GameShell() {
         const dt = Math.min((now - lastTickMs) / 1000, 0.05);
         lastTickMs = now;
         const gasPressed = input.isPressed('gas');
-        if (gasPressed && !wasGasPressed) {
-          audio.playGas();
-          sceneRef.current?.triggerGasRecoil();
-        }
-        wasGasPressed = gasPressed;
-
         const currentEnergy = useGameStore.getState().gasEnergy;
+        const canGas = gasPressed && currentEnergy > 0.5;
+        if (canGas && !wasGasPressed) {
+          gasTapTimes.push(now);
+          while (gasTapTimes.length > 0 && now - gasTapTimes[0]! > GAME_CONFIG.gas.superBoostTapWindowMs) {
+            gasTapTimes.shift();
+          }
+          if (gasTapTimes.length >= 3) {
+            gasTapTimes.length = 0;
+            superBoostUntil = now + GAME_CONFIG.gas.superBoostDurationMs;
+            audio.playSuperBoost();
+            sceneRef.current?.triggerSuperBoostRecoil();
+          } else {
+            audio.playGas();
+            sceneRef.current?.triggerGasRecoil();
+          }
+        }
+        wasGasPressed = canGas;
+        void superBoostUntil;
+
         const nextEnergy = gasPressed
-          ? Math.max(0, currentEnergy - dt * 18)
-          : Math.min(100, currentEnergy + dt * 60);
+          ? Math.max(0, currentEnergy - dt * GAME_CONFIG.gas.drainPerSecond)
+          : Math.min(100, currentEnergy + dt * GAME_CONFIG.gas.regenPerSecond);
         if (Math.abs(nextEnergy - currentEnergy) > 0.25) {
           setGasEnergy(nextEnergy);
         }
@@ -155,27 +181,31 @@ function GameShell() {
     () => ({
       onQuickPlay: () => {
         setErrorMessage('');
-        const { nickname } = useGameStore.getState();
-        void networkRef.current?.connect({ nickname }).catch((err) => {
+        const { nickname, hat } = useGameStore.getState();
+        void networkRef.current?.connect({ nickname, hat }).catch((err) => {
           setErrorMessage(err instanceof Error ? err.message : 'Unable to connect to server.');
         });
       },
       onCreateRoom: () => {
         setErrorMessage('');
-        const { nickname } = useGameStore.getState();
-        void networkRef.current?.connect({ nickname }).catch((err) => {
+        const { nickname, hat } = useGameStore.getState();
+        void networkRef.current?.connect({ nickname, hat }).catch((err) => {
           setErrorMessage(err instanceof Error ? err.message : 'Unable to create room.');
         });
       },
       onJoinRoom: (roomId: string) => {
         setErrorMessage('');
-        const { nickname } = useGameStore.getState();
+        const { nickname, hat } = useGameStore.getState();
         void networkRef.current
-          ?.connect({ roomId, nickname })
+          ?.connect({ roomId, nickname, hat })
           .then(() => setModal('none'))
           .catch((err) => {
             setErrorMessage(err instanceof Error ? err.message : 'Room not found.');
           });
+      },
+      onSelectHat: (hat: HippoHat) => {
+        useGameStore.getState().setHat(hat);
+        networkRef.current?.sendSelectHat(hat);
       },
       onToggleReady: () => {
         const state = useGameStore.getState();

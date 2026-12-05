@@ -3,6 +3,7 @@ import type {
   DifficultyConfig,
   FinishZoneConfig,
   LevelConfig,
+  MedalTimesConfig,
   ObstacleConfig,
   TrackSegmentConfig,
   TrackWaypoint
@@ -17,6 +18,7 @@ export interface LevelDefinition {
   finishZone: FinishZoneConfig;
   obstacles: readonly ObstacleConfig[];
   difficulty: DifficultyConfig;
+  medalTimes?: MedalTimesConfig;
 }
 
 function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
@@ -109,6 +111,7 @@ export function buildTrackLevel(def: LevelDefinition): LevelConfig {
     checkpoints: def.checkpoints,
     finishZone: def.finishZone,
     obstacles: [...def.obstacles],
-    difficulty: def.difficulty
+    difficulty: def.difficulty,
+    medalTimes: def.medalTimes
   };
 }

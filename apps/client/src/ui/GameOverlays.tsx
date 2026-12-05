@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { LEVELS, getLevelById } from '@fart-together/game-config';
+import type { HippoHat, MedalTier, MedalTimesConfig } from '@fart-together/shared';
 import type { AudioVolumeSettings } from '../game/audio/AudioManager';
 import type { QualityLevel } from '../game/quality/QualityProfile';
 import { useGameStore } from '../store/gameStore';
@@ -10,12 +11,43 @@ export interface UiActions {
   onJoinRoom: (roomId: string) => void;
   onToggleReady: () => void;
   onSelectLevel: (levelId: string) => void;
+  onSelectHat: (hat: HippoHat) => void;
   onStartRace: () => void;
   onNextLevel: () => void;
   onRestartCampaign: () => void;
   onLeaveRoom: () => void;
   onUpdateAudio: (partial: Partial<AudioVolumeSettings>) => void;
   onUpdateQuality: (quality: QualityLevel) => void;
+}
+
+const HAT_OPTIONS: ReadonlyArray<{ id: HippoHat; label: string }> = [
+  { id: 'none', label: 'Без шапки' },
+  { id: 'crown', label: '👑 Корона' },
+  { id: 'duck', label: '🦆 Утёнок' },
+  { id: 'pirate', label: '🏴‍☠️ Пиратская шляпа' },
+  { id: 'glasses', label: '🕶️ Очки' }
+];
+
+function computeMedal(elapsedMs: number, medalTimes?: MedalTimesConfig): MedalTier {
+  if (!medalTimes) return 'none';
+  const sec = elapsedMs / 1000;
+  if (sec <= medalTimes.gold) return 'gold';
+  if (sec <= medalTimes.silver) return 'silver';
+  if (sec <= medalTimes.bronze) return 'bronze';
+  return 'none';
+}
+
+function medalLabel(medal: MedalTier): string {
+  switch (medal) {
+    case 'gold':
+      return '🥇 Золото';
+    case 'silver':
+      return '🥈 Серебро';
+    case 'bronze':
+      return '🥉 Бронза';
+    case 'none':
+      return '—';
+  }
 }
 
 function formatRaceTime(ms: number): string {
@@ -32,6 +64,8 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
     screen,
     modal,
     nickname,
+    hat,
+    bestRecords,
     connectionStatus,
     roomId,
     sessionId,
@@ -63,6 +97,8 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
 
   const level = getLevelById(levelId);
   const localPlayer = players.find((p) => p.id === sessionId);
+  const currentMedal = computeMedal(levelElapsedMs, level.medalTimes);
+  const bestRecord = bestRecords[level.id];
 
   const copyText = (text: string, label: string) => {
     void navigator.clipboard?.writeText(text);
@@ -158,6 +194,23 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
               </select>
             </label>
             <p className="panel-muted">{level.description}</p>
+            {level.medalTimes && (
+              <p className="panel-muted">
+                🥇 {level.medalTimes.gold}s · 🥈 {level.medalTimes.silver}s · 🥉 {level.medalTimes.bronze}s
+                {bestRecord ? ` · Рекорд: ${(bestRecord.bestMs / 1000).toFixed(1)}s (${medalLabel(bestRecord.medal)})` : ''}
+              </p>
+            )}
+
+            <label className="field-label">
+              Аксессуар бегемота
+              <select value={hat} onChange={(e) => actions.onSelectHat(e.target.value as HippoHat)}>
+                {HAT_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
 
             <ul className="player-list">
               {players.map((p) => (
@@ -208,7 +261,12 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
 
           {/* Top-Center: Race Timer + Track Progress Bar */}
           <div className="hud-top-center" aria-label="Race Progress">
-            <div className="hud-timer">{formatRaceTime(levelElapsedMs)}</div>
+            <div className="hud-timer">
+              {formatRaceTime(levelElapsedMs)}
+              {level.medalTimes && currentMedal !== 'none' && (
+                <span style={{ marginLeft: 8, fontSize: '0.85em' }}>{medalLabel(currentMedal)}</span>
+              )}
+            </div>
             <div className="hud-progress-track">
               <div
                 className="hud-progress-fill"
@@ -294,9 +352,14 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
             </span>
             <h2>{level.name} Cleared!</h2>
             <p className="panel-muted">
-              Level Time: <strong>{(levelElapsedMs / 1000).toFixed(1)}s</strong> · Campaign Total:{' '}
-              <strong>{(totalCampaignMs / 1000).toFixed(1)}s</strong>
+              Level Time: <strong>{(levelElapsedMs / 1000).toFixed(1)}s</strong> ({medalLabel(currentMedal)}) · Wipes:{' '}
+              <strong>{deathCount}</strong> · Campaign: <strong>{(totalCampaignMs / 1000).toFixed(1)}s</strong>
             </p>
+            {bestRecord && (
+              <p className="panel-muted">
+                Лучший рекорд: <strong>{(bestRecord.bestMs / 1000).toFixed(1)}s</strong> ({medalLabel(bestRecord.medal)})
+              </p>
+            )}
             <p className="panel-muted">
               Next level starts in <strong>{Math.ceil(nextLevelCountdownMs / 1000)}s</strong>
             </p>
