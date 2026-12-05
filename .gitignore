@@ -1,0 +1,10 @@
+node_modules/
+.pnpm-store/
+dist/
+.vite/
+coverage/
+.env
+.env.local
+!.env.example
+*.log
+.DS_Store

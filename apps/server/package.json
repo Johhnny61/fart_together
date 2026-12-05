@@ -1,0 +1,28 @@
+{
+  "name": "@fart-together/server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch src/main.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --exclude '**/dist/**'"
+  },
+  "dependencies": {
+    "@colyseus/core": "^0.18.2",
+    "@colyseus/schema": "^5.0.52",
+    "@colyseus/ws-transport": "^0.18.5",
+    "@dimforge/rapier3d-compat": "^0.19.3",
+    "@fart-together/game-config": "workspace:*",
+    "@fart-together/shared": "workspace:*",
+    "dotenv": "^16.6.1"
+  },
+  "devDependencies": {
+    "@colyseus/sdk": "^0.18.10",
+    "colyseus.js": "^0.16.22",
+    "tsx": "^4.20.6",
+    "vitest": "^4.0.16"
+  }
+}

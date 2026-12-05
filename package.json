@@ -1,0 +1,34 @@
+{
+  "name": "fart-together",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=11.0.0"
+  },
+  "scripts": {
+    "dev": "concurrently -n server,client,web -c blue,green,magenta \"pnpm --filter @fart-together/server dev\" \"pnpm --filter @fart-together/client dev\" \"pnpm --filter @fart-together/web dev\"",
+    "dev:server": "pnpm --filter @fart-together/server dev",
+    "dev:client": "pnpm --filter @fart-together/client dev",
+    "dev:web": "pnpm --filter @fart-together/web dev",
+    "build": "pnpm --filter @fart-together/shared build && pnpm --filter @fart-together/game-config build && pnpm -r --filter './apps/**' build",
+    "typecheck": "pnpm --filter @fart-together/shared build && pnpm --filter @fart-together/game-config build && pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "@types/node": "^22.19.1",
+    "concurrently": "^9.2.1",
+    "eslint": "^9.39.1",
+    "eslint-config-prettier": "^10.1.8",
+    "globals": "^16.5.0",
+    "prettier": "^3.6.2",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.46.4"
+  }
+}

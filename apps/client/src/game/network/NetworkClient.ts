@@ -1,0 +1,391 @@
+import { Client, type Room } from '@colyseus/sdk';
+import { GAME_CONFIG } from '@fart-together/game-config';
+import {
+  CLIENT_MESSAGE,
+  SERVER_EVENT,
+  type GameStartedEvent,
+  type JoinGameOptions,
+  type ObstacleType,
+  type PlayerColor,
+  type PlayerDiedEvent,
+  type PlayerInputCommand,
+  type PlayerRespawnedEvent,
+  type PlayerStatus,
+  type RaceCheckpointEvent,
+  type RaceFinishedEvent,
+  type RoomPhase,
+  type SharedVec3
+} from '@fart-together/shared';
+import { shortestAngleDelta } from '../characters/CharacterPlacement';
+import {
+  StateInterpolationBuffer,
+  type InterpolatedObstacleState,
+  type InterpolatedPlayerState,
+  type SampledWorldState,
+  type SnapshotFrame
+} from './StateInterpolationBuffer';
+
+export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
+
+export interface NetworkPlayerMeta {
+  id: string;
+  nickname: string;
+  color: PlayerColor;
+  slotIndex: number;
+  status: PlayerStatus;
+  ready: boolean;
+  checkpointIndex: number;
+}
+
+export interface NetworkObstacleMeta {
+  id: string;
+  type: ObstacleType;
+  position: SharedVec3;
+  rotationY: number;
+  openProgress: number;
+  active: boolean;
+}
+
+export interface ServerGameStateView {
+  phase: RoomPhase;
+  levelId: string;
+  checkpointIndex: number;
+  countdownRemainingMs: number;
+  raftHealth: number;
+  maxRaftHealth: number;
+  tick: number;
+  startedAtTick: number;
+  serverTimeMs: number;
+  raft: {
+    position: SharedVec3;
+    linearVelocity: SharedVec3;
+    rotationY: number;
+    angularVelocityY: number;
+  };
+  players: Map<
+    string,
+    {
+      id: string;
+      nickname: string;
+      color: PlayerColor;
+      slotIndex: number;
+      orbitAngle: number;
+      gasActive: boolean;
+      status: PlayerStatus;
+      ready: boolean;
+      checkpointIndex: number;
+      respawnAtTick: number;
+      lastProcessedInputSequence: number;
+    }
+  >;
+  obstacles: Map<
+    string,
+    {
+      id: string;
+      type: ObstacleType;
+      position: SharedVec3;
+      rotationY: number;
+      openProgress: number;
+      active: boolean;
+    }
+  >;
+}
+
+export interface NetworkClientCallbacks {
+  onStatusChange?: (status: ConnectionStatus) => void;
+  onRoomChange?: (info: {
+    roomId: string;
+    phase: RoomPhase;
+    levelId: string;
+    checkpointIndex: number;
+    countdownRemainingMs: number;
+    raftHealth: number;
+    maxRaftHealth: number;
+    sessionId: string;
+    players: NetworkPlayerMeta[];
+  }) => void;
+  onGameEvent?: (event: { type: string; payload: unknown }) => void;
+}
+
+interface PendingInputEntry {
+  command: PlayerInputCommand;
+  dt: number;
+}
+
+export class NetworkClient {
+  private readonly client: Client;
+  private readonly buffer = new StateInterpolationBuffer();
+  private room?: Room<ServerGameStateView>;
+  private reconnectionToken?: string;
+  private status: ConnectionStatus = 'disconnected';
+  private nextSequence = 1;
+  private readonly pendingInputs: PendingInputEntry[] = [];
+  private reconnectTimer?: ReturnType<typeof setTimeout>;
+  private disposed = false;
+  private lastRoomPhase: RoomPhase = 'WAITING';
+  private localPredictedAngle?: number;
+
+  constructor(
+    serverUrl: string,
+    private readonly callbacks: NetworkClientCallbacks = {}
+  ) {
+    this.client = new Client(serverUrl);
+  }
+
+  get connectionStatus(): ConnectionStatus {
+    return this.status;
+  }
+
+  get sessionId(): string | undefined {
+    return this.room?.sessionId;
+  }
+
+  get roomId(): string | undefined {
+    return this.room?.roomId;
+  }
+
+  get phase(): RoomPhase {
+    return this.lastRoomPhase;
+  }
+
+  async connect(options: JoinGameOptions & { roomId?: string } = {}): Promise<Room<ServerGameStateView>> {
+    this.setStatus('connecting');
+    const room = options.roomId
+      ? await this.client.joinById<ServerGameStateView>(options.roomId, { nickname: options.nickname })
+      : await this.client.joinOrCreate<ServerGameStateView>('game', { nickname: options.nickname });
+
+    this.attachRoom(room);
+    return room;
+  }
+
+  sendStart(force = false): void {
+    if (!this.room) return;
+    this.room.send(CLIENT_MESSAGE.start, { force });
+  }
+
+  sendReady(ready: boolean): void {
+    if (!this.room) return;
+    this.room.send(CLIENT_MESSAGE.ready, { ready });
+  }
+
+  sendSelectLevel(levelId: string): void {
+    if (!this.room) return;
+    this.room.send(CLIENT_MESSAGE.selectLevel, { levelId });
+  }
+
+  sendInput(move: -1 | 0 | 1, gas: boolean, dt = GAME_CONFIG.simulation.fixedTimeStepSeconds): PlayerInputCommand | undefined {
+    if (!this.room || this.status !== 'connected') return undefined;
+    const command: PlayerInputCommand = {
+      move,
+      gas,
+      sequence: this.nextSequence++
+    };
+    if (this.lastRoomPhase === 'PLAYING' && this.localPredictedAngle !== undefined && move !== 0) {
+      this.localPredictedAngle += move * GAME_CONFIG.character.orbitSpeedRadiansPerSecond * dt;
+    }
+    this.pendingInputs.push({ command, dt });
+    if (this.pendingInputs.length > 120) {
+      this.pendingInputs.shift();
+    }
+    this.room.send(CLIENT_MESSAGE.input, command);
+    return command;
+  }
+
+  sampleState(nowMs = performance.now(), interpolationDelayMs = 80): SampledWorldState | undefined {
+    const sampled = this.buffer.sample(nowMs, interpolationDelayMs);
+    if (!sampled || !this.room) return sampled;
+
+    const localPlayer = sampled.players.get(this.room.sessionId);
+    if (localPlayer && localPlayer.status === 'connected') {
+      this.pruneAcknowledgedInputs(localPlayer.lastProcessedInputSequence);
+      if (this.localPredictedAngle === undefined || this.lastRoomPhase !== 'PLAYING') {
+        this.localPredictedAngle = localPlayer.orbitAngle;
+      } else {
+        const diff = shortestAngleDelta(this.localPredictedAngle, localPlayer.orbitAngle);
+        if (Math.abs(diff) > 0.15) {
+          this.localPredictedAngle += diff * 0.25;
+        }
+      }
+      sampled.players.set(this.room.sessionId, {
+        ...localPlayer,
+        orbitAngle: this.localPredictedAngle
+      });
+    } else {
+      this.localPredictedAngle = undefined;
+    }
+
+    return sampled;
+  }
+
+  getPlayersMeta(): NetworkPlayerMeta[] {
+    if (!this.room?.state?.players) return [];
+    const list: NetworkPlayerMeta[] = [];
+    this.room.state.players.forEach((player) => {
+      list.push({
+        id: player.id,
+        nickname: player.nickname,
+        color: player.color,
+        slotIndex: player.slotIndex,
+        status: player.status,
+        ready: Boolean(player.ready),
+        checkpointIndex: player.checkpointIndex
+      });
+    });
+    return list.sort((a, b) => a.slotIndex - b.slotIndex);
+  }
+
+  async leave(): Promise<void> {
+    this.clearReconnectTimer();
+    this.reconnectionToken = undefined;
+    const room = this.room;
+    this.room = undefined;
+    this.buffer.clear();
+    this.pendingInputs.length = 0;
+    this.setStatus('disconnected');
+    if (room) {
+      await room.leave(true);
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    void this.leave();
+  }
+
+  private attachRoom(room: Room<ServerGameStateView>): void {
+    this.room = room;
+    this.reconnectionToken = room.reconnectionToken;
+    this.setStatus('connected');
+
+    room.onStateChange((state) => {
+      this.lastRoomPhase = state.phase ?? 'WAITING';
+      this.pushSnapshot(state);
+      this.callbacks.onRoomChange?.({
+        roomId: room.roomId,
+        phase: this.lastRoomPhase,
+        levelId: state.levelId ?? 'training',
+        checkpointIndex: state.checkpointIndex ?? 0,
+        countdownRemainingMs: state.countdownRemainingMs ?? 0,
+        raftHealth: state.raftHealth ?? 4,
+        maxRaftHealth: state.maxRaftHealth ?? 4,
+        sessionId: room.sessionId,
+        players: this.getPlayersMeta()
+      });
+    });
+
+    room.onMessage(SERVER_EVENT.started, (payload: GameStartedEvent) => {
+      this.callbacks.onGameEvent?.({ type: SERVER_EVENT.started, payload });
+    });
+    room.onMessage(SERVER_EVENT.checkpoint, (payload: RaceCheckpointEvent) => {
+      this.callbacks.onGameEvent?.({ type: SERVER_EVENT.checkpoint, payload });
+    });
+    room.onMessage(SERVER_EVENT.died, (payload: PlayerDiedEvent) => {
+      this.callbacks.onGameEvent?.({ type: SERVER_EVENT.died, payload });
+    });
+    room.onMessage(SERVER_EVENT.respawned, (payload: PlayerRespawnedEvent) => {
+      this.callbacks.onGameEvent?.({ type: SERVER_EVENT.respawned, payload });
+    });
+    room.onMessage(SERVER_EVENT.finished, (payload: RaceFinishedEvent) => {
+      this.callbacks.onGameEvent?.({ type: SERVER_EVENT.finished, payload });
+    });
+
+    room.onLeave((code) => {
+      if (this.disposed) return;
+      // Code 1000 = normal consented leave
+      if (code !== 1000 && this.reconnectionToken) {
+        this.scheduleReconnect(0);
+      } else {
+        this.setStatus('disconnected');
+      }
+    });
+  }
+
+  private pushSnapshot(state: ServerGameStateView): void {
+    const players = new Map<string, InterpolatedPlayerState>();
+    state.players?.forEach((player, id) => {
+      players.set(id, {
+        id: player.id,
+        orbitAngle: player.orbitAngle,
+        gasActive: player.gasActive,
+        status: player.status,
+        lastProcessedInputSequence: player.lastProcessedInputSequence
+      });
+    });
+
+    const obstacles = new Map<string, InterpolatedObstacleState>();
+    state.obstacles?.forEach((obstacle, id) => {
+      obstacles.set(id, {
+        id: obstacle.id,
+        position: {
+          x: obstacle.position?.x ?? 0,
+          y: obstacle.position?.y ?? 0,
+          z: obstacle.position?.z ?? 0
+        },
+        rotationY: obstacle.rotationY ?? 0,
+        openProgress: obstacle.openProgress ?? 0,
+        active: obstacle.active ?? true
+      });
+    });
+
+    const frame: SnapshotFrame = {
+      receivedAtMs: performance.now(),
+      serverTick: state.tick ?? 0,
+      raft: {
+        position: {
+          x: state.raft?.position?.x ?? 0,
+          y: state.raft?.position?.y ?? 0.78,
+          z: state.raft?.position?.z ?? 0
+        },
+        linearVelocity: {
+          x: state.raft?.linearVelocity?.x ?? 0,
+          y: state.raft?.linearVelocity?.y ?? 0,
+          z: state.raft?.linearVelocity?.z ?? 0
+        },
+        rotationY: state.raft?.rotationY ?? 0,
+        angularVelocityY: state.raft?.angularVelocityY ?? 0
+      },
+      players,
+      obstacles
+    };
+    this.buffer.push(frame);
+  }
+
+  private pruneAcknowledgedInputs(lastProcessedSequence: number): void {
+    while (this.pendingInputs.length > 0 && this.pendingInputs[0]!.command.sequence <= lastProcessedSequence) {
+      this.pendingInputs.shift();
+    }
+  }
+
+  private scheduleReconnect(attempt: number): void {
+    if (this.disposed || !this.reconnectionToken) return;
+    this.setStatus('reconnecting');
+    const delayMs = Math.min(500 * Math.pow(2, attempt), 4000);
+    this.clearReconnectTimer();
+    this.reconnectTimer = setTimeout(async () => {
+      if (this.disposed || !this.reconnectionToken) return;
+      try {
+        const room = await this.client.reconnect<ServerGameStateView>(this.reconnectionToken);
+        this.attachRoom(room);
+      } catch {
+        if (attempt < 5) {
+          this.scheduleReconnect(attempt + 1);
+        } else {
+          this.reconnectionToken = undefined;
+          this.setStatus('disconnected');
+        }
+      }
+    }, delayMs);
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== undefined) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+  }
+
+  private setStatus(status: ConnectionStatus): void {
+    this.status = status;
+    this.callbacks.onStatusChange?.(status);
+  }
+}
