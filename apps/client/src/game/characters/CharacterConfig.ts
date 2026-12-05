@@ -9,8 +9,8 @@ export interface CharacterConfig {
 }
 
 export const CHARACTER_PALETTE: Readonly<Record<CharacterColor, string>> = {
-  red: '#f05d58',
-  blue: '#55c9f4',
-  green: '#85d86d',
-  yellow: '#f5ce54'
+  red: '#e87a3d',
+  blue: '#2bb8d6',
+  green: '#7dd94a',
+  yellow: '#4c566a'
 };

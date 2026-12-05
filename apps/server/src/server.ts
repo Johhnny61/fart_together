@@ -23,10 +23,30 @@ export async function createFartServer(): Promise<FartServer> {
     transport: new WebSocketTransport({ server: httpServer }),
     gracefullyShutdown: false,
     express: (app) => {
-      app.get('/health', (_request: unknown, response: { status(code: number): { json(body: ServerHealth): void } }) => {
+      app.use(
+        (
+          request: { method?: string },
+          response: { setHeader(name: string, value: string): void; sendStatus(code: number): void },
+          next: () => void
+        ) => {
+          response.setHeader('Access-Control-Allow-Origin', '*');
+          response.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,DELETE,OPTIONS');
+          response.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+          if (request.method === 'OPTIONS') {
+            response.sendStatus(204);
+            return;
+          }
+          next();
+        }
+      );
+
+      const sendHealth = (_request: unknown, response: { status(code: number): { json(body: ServerHealth): void } }) => {
         const health: ServerHealth = { status: 'ok', protocolVersion: PROTOCOL_VERSION };
         response.status(200).json(health);
-      });
+      };
+
+      app.get('/', sendHealth);
+      app.get('/health', sendHealth);
     }
   });
   gameServer.define('lobby', LobbyRoom);

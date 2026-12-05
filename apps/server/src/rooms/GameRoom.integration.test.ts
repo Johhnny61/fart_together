@@ -49,13 +49,13 @@ describe('GameRoom authoritative integration', () => {
     expect(new Set(playerIds).size).toBe(4);
     expect(nicknames).toEqual(['Alpha', 'Bravo', 'Charlie', 'Delta']);
     expect(new Set(colors).size).toBe(4);
-    expect(host.state.phase).toBe('WAITING');
+    expect(host.state.phase).toBe('LOBBY');
     expect(host.state.obstacles.size).toBeGreaterThan(0);
 
     await expect(new Client(endpoint).joinById(host.roomId, { nickname: 'Echo' })).rejects.toThrow();
 
-    host.send('start', {});
-    await waitFor(() => host.state.phase === 'PLAYING' && startedEventReceived);
+    host.send('start', { force: true });
+    await waitFor(() => host.state.phase === 'RACING' && startedEventReceived);
 
     const originalX = host.state.raft.position.x;
     const originalAngle = host.state.players.get(host.sessionId)!.orbitAngle;
@@ -74,7 +74,7 @@ describe('GameRoom authoritative integration', () => {
     expect(host.state.players.get(host.sessionId)!.gasActive).toBe(true);
     expect(host.state.raft.linearVelocity.x).not.toBe(0);
     expect(host.state.raft.position.x).toBeLessThan(100);
-    expect(host.state.phase).toBe('PLAYING');
+    expect(host.state.phase).toBe('RACING');
 
     const leavingRoom = rooms[2]!;
     const leftId = leavingRoom.sessionId;
@@ -107,8 +107,8 @@ describe('GameRoom authoritative integration', () => {
     roomB.onMessage('game:started', () => { eventCountB += 1; });
     roomC.onMessage('game:started', () => {});
 
-    roomA.send('start', {});
-    await waitFor(() => roomA.state.phase === 'PLAYING' && eventCountA === 1 && eventCountB === 1);
+    roomA.send('start', { force: true });
+    await waitFor(() => roomA.state.phase === 'RACING' && eventCountA === 1 && eventCountB === 1);
 
     // Simultaneous gas from all three clients with sequence IDs
     roomA.send('input', { move: 1, gas: true, sequence: 10 });
@@ -153,9 +153,9 @@ describe('GameRoom authoritative integration', () => {
     const room2 = await client2.joinById(room1.roomId, { nickname: 'Mate' });
     await waitFor(() => room1.state.players.size === 2);
 
-    // Select Chaos level (has spike wall at x: -7, z: 0)
-    room1.send('select_level', { levelId: 'chaos' });
-    await waitFor(() => room1.state.levelId === 'chaos' && room2.state.levelId === 'chaos');
+    // Select The Gauntlet level
+    room1.send('select_level', { levelId: 'the-gauntlet' });
+    await waitFor(() => room1.state.levelId === 'the-gauntlet' && room2.state.levelId === 'the-gauntlet');
 
     // Ready toggle
     room1.send('ready', { ready: true });
@@ -171,7 +171,7 @@ describe('GameRoom authoritative integration', () => {
     room2.onMessage('game:started', () => {});
 
     room1.send('start', { force: true });
-    await waitFor(() => room1.state.phase === 'PLAYING');
+    await waitFor(() => room1.state.phase === 'RACING');
 
     // Steer out of bounds (bounds.minZ = -15) or into spike wall to trigger team DEAD -> RESPAWNING -> PLAYING
     room1.send('input', { move: 0, gas: true, sequence: 1 });

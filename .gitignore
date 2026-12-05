@@ -8,3 +8,4 @@ coverage/
 !.env.example
 *.log
 .DS_Store
+m2-res_1080p.mp4

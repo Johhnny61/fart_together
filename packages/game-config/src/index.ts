@@ -1,6 +1,7 @@
 import { LEVELS, getLevelById } from './levels.js';
+import { buildTrackLevel, sampleSplineWaypoints, type LevelDefinition } from './trackBuilder.js';
 
-export { LEVELS, getLevelById };
+export { LEVELS, getLevelById, buildTrackLevel, sampleSplineWaypoints, type LevelDefinition };
 export const DEFAULT_LEVEL_OBSTACLES = LEVELS[4]!.obstacles;
 
 export const GAME_CONFIG = {
@@ -17,19 +18,19 @@ export const GAME_CONFIG = {
     mass: 18,
     linearDamping: 2.0,
     angularDamping: 3.5,
-    maxLinearSpeed: 6.8,
-    maxAngularSpeed: 3.2,
-    restitution: 0.72,
-    friction: 0.1,
+    maxLinearSpeed: 11.5,
+    maxAngularSpeed: 3.4,
+    restitution: 0.75,
+    friction: 0.0,
     maxHealth: 4,
     invulnerabilityMs: 1500
   },
   character: {
     seatRadius: 1.68,
-    orbitSpeedRadiansPerSecond: 1.85
+    orbitSpeedRadiansPerSecond: 1.95
   },
   gas: {
-    impulsePerSecond: 58
+    impulsePerSecond: 155
   },
   race: {
     respawnDelayMs: 1200,

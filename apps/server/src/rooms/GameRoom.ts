@@ -20,7 +20,8 @@ import { createGameState, GameState, ObstacleState, PlayerState, setVec3 } from 
 
 const COLORS: readonly PlayerColor[] = ['red', 'blue', 'green', 'yellow'];
 const RECONNECT_GRACE_SECONDS = 15;
-const COUNTDOWN_DURATION_MS = 500;
+const COUNTDOWN_DURATION_MS = 3000;
+const LEVEL_COMPLETE_DELAY_MS = 5000;
 
 interface ServerPlayer { state: PlayerState; input: PlayerInputCommand; }
 
@@ -41,12 +42,18 @@ export class GameRoom extends Room<{ state: GameState }> {
     this.levelManager = new LevelManager(options.levelId);
     const level = this.levelManager.level;
     this.state.levelId = level.id;
+    this.state.currentLevelIndex = this.levelManager.currentLevelIndex;
+    this.state.totalLevels = this.levelManager.totalLevels;
     this.state.maxRaftHealth = GAME_CONFIG.raft.maxHealth;
     this.state.raftHealth = GAME_CONFIG.raft.maxHealth;
     this.checkpointManager = new CheckpointManager(level.startPosition, level.checkpoints);
     this.finishZone = new FinishZone(level.finishZone);
 
-    this.simulation = new RaftSimulation(this.levelManager.getScaledObstacles(), level.startPosition);
+    this.simulation = new RaftSimulation(
+      this.levelManager.getScaledObstacles(),
+      level.startPosition,
+      level.trackGeometry.segments
+    );
     this.syncObstaclesToState();
     setVec3(this.state.raft.position, level.startPosition.x, level.startPosition.y, level.startPosition.z);
 
@@ -55,6 +62,8 @@ export class GameRoom extends Room<{ state: GameState }> {
     this.onMessage(CLIENT_MESSAGE.start, (_client, command: unknown) => this.startGame(command as StartGameCommand));
     this.onMessage(CLIENT_MESSAGE.ready, (client, command: unknown) => this.setReady(client, command));
     this.onMessage(CLIENT_MESSAGE.selectLevel, (_client, command: unknown) => this.selectLevel(command));
+    this.onMessage(CLIENT_MESSAGE.nextLevel, () => this.advanceToNextLevel(true));
+    this.onMessage(CLIENT_MESSAGE.restartCampaign, () => this.restartCampaign());
   }
 
   override onJoin(client: Client, options: JoinGameOptions = {}): void {
@@ -74,7 +83,7 @@ export class GameRoom extends Room<{ state: GameState }> {
 
   override async onDrop(client: Client): Promise<void> {
     const player = this.serverPlayers.get(client.sessionId);
-    if (!player || this.state.phase === 'WAITING' || this.state.phase === 'FINISHED') return;
+    if (!player || this.state.phase === 'LOBBY' || this.state.phase === 'CAMPAIGN_COMPLETE') return;
     player.state.status = 'disconnected';
     player.state.gasActive = false;
     player.input = { move: 0, gas: false, sequence: player.input.sequence };
@@ -97,9 +106,13 @@ export class GameRoom extends Room<{ state: GameState }> {
     this.serverPlayers.delete(client.sessionId);
     this.state.players.delete(client.sessionId);
     if (this.serverPlayers.size === 0) {
-      this.state.phase = 'WAITING';
+      this.state.phase = 'LOBBY';
       this.state.countdownRemainingMs = 0;
+      this.state.nextLevelCountdownMs = 0;
       this.state.checkpointIndex = 0;
+      this.state.levelElapsedMs = 0;
+      this.state.totalCampaignMs = 0;
+      this.state.deathCount = 0;
       const start = this.levelManager.level.startPosition;
       this.checkpointManager?.reset(start);
       this.simulation?.reset(start);
@@ -112,41 +125,104 @@ export class GameRoom extends Room<{ state: GameState }> {
     this.simulation = undefined;
   }
 
+  /** Exposed for unit/integration tests to verify zero Rapier body leaks across level transitions. */
+  getPhysicsBodyCount(): number {
+    return this.simulation?.world.bodies.len() ?? 0;
+  }
+
   startGame(command?: StartGameCommand): void {
-    if (this.state.phase !== 'WAITING' || this.serverPlayers.size === 0) return;
+    if (this.state.phase !== 'LOBBY' || this.serverPlayers.size === 0) return;
     void this.lock();
+    this.state.levelElapsedMs = 0;
     if (command?.force) {
-      this.beginPlaying();
+      this.beginRacing();
       return;
     }
     this.state.phase = 'COUNTDOWN';
     this.state.countdownRemainingMs = COUNTDOWN_DURATION_MS;
   }
 
-  private beginPlaying(): void {
-    this.state.phase = 'PLAYING';
+  private beginRacing(): void {
+    this.state.phase = 'RACING';
     this.state.countdownRemainingMs = 0;
     this.state.startedAtTick = this.state.tick;
     this.broadcast(SERVER_EVENT.started, { startedAtTick: this.state.startedAtTick });
   }
 
   private selectLevel(command: unknown): void {
-    if (this.state.phase !== 'WAITING' || !command || typeof command !== 'object') return;
+    if (
+      (this.state.phase !== 'LOBBY' && this.state.phase !== 'CAMPAIGN_COMPLETE') ||
+      !command ||
+      typeof command !== 'object'
+    ) {
+      return;
+    }
     const { levelId } = command as Partial<SelectLevelCommand>;
     if (typeof levelId !== 'string') return;
+    this.loadLevelIntoRoom(levelId);
+    this.state.phase = 'LOBBY';
+    void this.unlock();
+  }
+
+  private loadLevelIntoRoom(levelId: string): void {
     const level = this.levelManager.selectLevel(levelId);
     this.state.levelId = level.id;
+    this.state.currentLevelIndex = this.levelManager.currentLevelIndex;
+    this.state.totalLevels = this.levelManager.totalLevels;
     this.state.checkpointIndex = 0;
+    this.state.levelElapsedMs = 0;
+    this.state.raftHealth = this.state.maxRaftHealth;
+    this.invulnerableUntilTick = 0;
     this.checkpointManager = new CheckpointManager(level.startPosition, level.checkpoints);
     this.finishZone = new FinishZone(level.finishZone);
-    this.simulation?.reloadObstacles(this.levelManager.getScaledObstacles(), level.startPosition);
+    this.simulation?.reloadObstacles(
+      this.levelManager.getScaledObstacles(),
+      level.startPosition,
+      level.trackGeometry.segments
+    );
     this.syncObstaclesToState();
-    setVec3(this.state.raft.position, level.startPosition.x, level.startPosition.y, level.startPosition.z);
+    this.syncRaftFromSim();
+
+    for (const player of this.serverPlayers.values()) {
+      if (player.state.status !== 'disconnected') {
+        player.state.status = 'connected';
+      }
+      player.state.gasActive = false;
+      player.state.checkpointIndex = 0;
+      player.state.orbitAngle = characterOrbitAngle(player.state.slotIndex, GAME_CONFIG.room.maxPlayers);
+      player.input = { move: 0, gas: false, sequence: player.input.sequence };
+    }
+  }
+
+  private advanceToNextLevel(forceImmediate = false): void {
+    if (this.state.phase !== 'LEVEL_COMPLETE') return;
+    const next = this.levelManager.advanceToNextLevel();
+    if (!next) {
+      this.state.phase = 'CAMPAIGN_COMPLETE';
+      this.broadcast(SERVER_EVENT.campaignComplete, { totalCampaignMs: this.state.totalCampaignMs });
+      return;
+    }
+    this.loadLevelIntoRoom(next.id);
+    this.state.nextLevelCountdownMs = 0;
+    if (forceImmediate) {
+      this.beginRacing();
+    } else {
+      this.state.phase = 'COUNTDOWN';
+      this.state.countdownRemainingMs = COUNTDOWN_DURATION_MS;
+    }
+  }
+
+  private restartCampaign(): void {
+    if (this.state.phase !== 'CAMPAIGN_COMPLETE' && this.state.phase !== 'LEVEL_COMPLETE') return;
+    this.state.totalCampaignMs = 0;
+    this.loadLevelIntoRoom(this.levelManager.availableLevels[0]!.id);
+    this.state.phase = 'COUNTDOWN';
+    this.state.countdownRemainingMs = COUNTDOWN_DURATION_MS;
   }
 
   private setReady(client: Client, command: unknown): void {
     const player = this.serverPlayers.get(client.sessionId);
-    if (!player || this.state.phase !== 'WAITING' || !command || typeof command !== 'object') return;
+    if (!player || this.state.phase !== 'LOBBY' || !command || typeof command !== 'object') return;
     const { ready } = command as Partial<ReadyCommand>;
     if (typeof ready === 'boolean') {
       player.state.ready = ready;
@@ -154,15 +230,23 @@ export class GameRoom extends Room<{ state: GameState }> {
   }
 
   private simulate(_deltaTime: number): void {
+    const stepMs = 1000 / GAME_CONFIG.simulation.tickRateHz;
     this.state.tick += 1;
     this.state.serverTimeMs = Date.now();
     if (!this.simulation) return;
 
     if (this.state.phase === 'COUNTDOWN') {
-      const stepMs = 1000 / GAME_CONFIG.simulation.tickRateHz;
       this.state.countdownRemainingMs = Math.max(0, this.state.countdownRemainingMs - stepMs);
       if (this.state.countdownRemainingMs === 0) {
-        this.beginPlaying();
+        this.beginRacing();
+      }
+      return;
+    }
+
+    if (this.state.phase === 'LEVEL_COMPLETE') {
+      this.state.nextLevelCountdownMs = Math.max(0, this.state.nextLevelCountdownMs - stepMs);
+      if (this.state.nextLevelCountdownMs === 0) {
+        this.advanceToNextLevel(false);
       }
       return;
     }
@@ -176,11 +260,14 @@ export class GameRoom extends Room<{ state: GameState }> {
     }
 
     if (this.state.phase === 'RESPAWNING') {
-      this.state.phase = 'PLAYING';
+      this.state.phase = 'RACING';
       return;
     }
 
-    if (this.state.phase !== 'PLAYING') return;
+    if (this.state.phase !== 'RACING') return;
+
+    this.state.levelElapsedMs += stepMs;
+    this.state.totalCampaignMs += stepMs;
 
     for (const player of this.serverPlayers.values()) {
       if (player.state.status !== 'connected') continue;
@@ -203,7 +290,7 @@ export class GameRoom extends Room<{ state: GameState }> {
 
   private setInput(client: Client, command: unknown): void {
     const player = this.serverPlayers.get(client.sessionId);
-    if (!player || this.state.phase !== 'PLAYING' || !isInputCommand(command) || command.sequence <= player.input.sequence) return;
+    if (!player || this.state.phase !== 'RACING' || !isInputCommand(command) || command.sequence <= player.input.sequence) return;
     player.input = command;
     player.state.gasActive = command.gas;
     player.state.lastProcessedInputSequence = command.sequence;
@@ -221,7 +308,6 @@ export class GameRoom extends Room<{ state: GameState }> {
         this.invulnerableUntilTick =
           this.state.tick + Math.ceil(GAME_CONFIG.raft.invulnerabilityMs / (1000 / GAME_CONFIG.simulation.tickRateHz));
         this.state.raftHealth = Math.max(0, this.state.raftHealth - 1);
-        // Apply bounce recoil away from current velocity so raft pops out of hazard
         if (this.simulation) {
           const vel = this.simulation.body.linvel();
           this.simulation.body.setLinvel({ x: -vel.x * 0.7, y: 0, z: -vel.z * 0.7 }, true);
@@ -239,15 +325,7 @@ export class GameRoom extends Room<{ state: GameState }> {
     }
 
     if (this.finishZone?.isReached(raftPosition, GAME_CONFIG.raft.radius)) {
-      this.state.phase = 'FINISHED';
-      for (const player of this.serverPlayers.values()) {
-        if (player.state.status === 'connected') {
-          player.state.status = 'finished';
-          player.state.gasActive = false;
-          player.input = { move: 0, gas: false, sequence: player.input.sequence };
-        }
-      }
-      this.broadcast(SERVER_EVENT.finished, { tick: this.state.tick });
+      this.handleLevelFinish();
       return;
     }
 
@@ -269,9 +347,37 @@ export class GameRoom extends Room<{ state: GameState }> {
     }
   }
 
+  private handleLevelFinish(): void {
+    for (const player of this.serverPlayers.values()) {
+      if (player.state.status === 'connected') {
+        player.state.status = 'finished';
+        player.state.gasActive = false;
+        player.input = { move: 0, gas: false, sequence: player.input.sequence };
+      }
+    }
+    this.broadcast(SERVER_EVENT.finished, { tick: this.state.tick });
+
+    if (this.levelManager.hasNextLevel()) {
+      this.state.phase = 'LEVEL_COMPLETE';
+      this.state.nextLevelCountdownMs = LEVEL_COMPLETE_DELAY_MS;
+      this.broadcast(SERVER_EVENT.levelComplete, {
+        levelId: this.state.levelId,
+        levelElapsedMs: this.state.levelElapsedMs,
+        totalCampaignMs: this.state.totalCampaignMs
+      });
+    } else {
+      this.state.phase = 'CAMPAIGN_COMPLETE';
+      this.state.nextLevelCountdownMs = 0;
+      this.broadcast(SERVER_EVENT.campaignComplete, {
+        totalCampaignMs: this.state.totalCampaignMs
+      });
+    }
+  }
+
   private killTeam(hazardId: string): void {
-    if (this.state.phase !== 'PLAYING') return;
+    if (this.state.phase !== 'RACING') return;
     this.state.phase = 'DEAD';
+    this.state.deathCount += 1;
     const respawnDelayMs = this.levelManager.level.difficulty.respawnDelayMs;
     this.teamRespawnAtTick = this.state.tick + Math.ceil(respawnDelayMs / (1000 / GAME_CONFIG.simulation.tickRateHz));
     this.simulation?.body.setLinvel({ x: 0, y: 0, z: 0 }, true);

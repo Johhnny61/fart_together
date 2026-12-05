@@ -1,30 +1,37 @@
+import RAPIER from '@dimforge/rapier3d-compat';
 import { LEVELS } from '@fart-together/game-config';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { RaftSimulation } from '../simulation/RaftSimulation.js';
 import { CheckpointManager } from './CheckpointManager.js';
 import { FinishZone } from './FinishZone.js';
 import { LevelManager } from './LevelManager.js';
 
-describe('Level, Checkpoint, and FinishZone systems', () => {
-  it('provides all five configured levels (Training, Sharp Turns, Gates, Spinners, Chaos)', () => {
+beforeAll(async () => {
+  await RAPIER.init();
+});
+
+describe('Campaign Level, Checkpoint, FinishZone, and Rapier lifecycle', () => {
+  it('provides all five campaign levels with riverbanks and 3-4 checkpoints each', () => {
     const manager = new LevelManager();
     expect(manager.availableLevels.map((l) => l.name)).toEqual([
-      'Training',
-      'Sharp Turns',
-      'Gates',
-      'Spinners',
-      'Chaos'
+      'Canyon Start',
+      'Sky Bridges',
+      'Pinball Rapids',
+      'Whirlpool Lock',
+      'The Gauntlet'
     ]);
 
     for (const level of LEVELS) {
       const selected = manager.selectLevel(level.id);
       expect(selected.id).toBe(level.id);
-      expect(selected.checkpoints.length).toBeGreaterThanOrEqual(2);
-      expect(selected.obstacles.length).toBeGreaterThan(0);
+      expect(selected.checkpoints.length).toBeGreaterThanOrEqual(3);
+      expect(selected.trackGeometry.segments.length).toBeGreaterThan(5);
+      expect(selected.trackGeometry.segments.some((s) => (s.edgeType ?? 'walled') === 'walled')).toBe(true);
     }
   });
 
   it('saves safe raft position and character orbit angles on checkpoint advance', () => {
-    const level = new LevelManager('training').level;
+    const level = new LevelManager('canyon-start').level;
     const cp = new CheckpointManager(level.startPosition, level.checkpoints);
     expect(cp.index).toBe(0);
 
@@ -45,12 +52,109 @@ describe('Level, Checkpoint, and FinishZone systems', () => {
   });
 
   it('detects out-of-bounds via LevelManager and victory via FinishZone', () => {
-    const manager = new LevelManager('training');
+    const manager = new LevelManager('canyon-start');
     expect(manager.isOutOfBounds({ x: 0, y: 0.78, z: 0 })).toBe(false);
     expect(manager.isOutOfBounds({ x: 0, y: 0.78, z: 99 })).toBe(true);
 
     const finish = new FinishZone(manager.level.finishZone);
     expect(finish.isReached({ x: 0, y: 0.78, z: 0 }, 1.5)).toBe(false);
     expect(finish.isReached(manager.level.finishZone.position, 1.5)).toBe(true);
+  });
+
+  it('transitions cleanly across all 5 levels without leaking Rapier rigid bodies', () => {
+    const manager = new LevelManager();
+    const sim = new RaftSimulation(manager.getScaledObstacles(), manager.level.startPosition);
+
+    // Reload through all 5 levels twice and verify body count returns to exact level count
+    for (let pass = 0; pass < 2; pass += 1) {
+      for (const level of LEVELS) {
+        manager.selectLevel(level.id);
+        sim.reloadObstacles(manager.getScaledObstacles(), level.startPosition);
+        const bodyCountAfterReload = sim.world.bodies.len();
+        // Reloading the same level again must produce the exact same Rapier body count
+        sim.reloadObstacles(manager.getScaledObstacles(), level.startPosition);
+        expect(sim.world.bodies.len()).toBe(bodyCountAfterReload);
+      }
+    }
+    sim.dispose();
+  });
+
+  it('slides down 3D waterfall slopes and falls off open_drop sections in Rapier', () => {
+    const manager = new LevelManager('sky-bridges');
+    const level = manager.level;
+    const sim = new RaftSimulation(
+      manager.getScaledObstacles(),
+      level.startPosition,
+      level.trackGeometry.segments
+    );
+
+    // Move onto downhill slope (x=120..162 drops from y=7 to y=5)
+    sim.reset({ x: 120, y: 7.5, z: 10 });
+    for (let i = 0; i < 40; i += 1) sim.step([]);
+    expect(sim.body.translation().x).toBeGreaterThan(120);
+    expect(sim.body.translation().y).toBeLessThan(7.5);
+    expect(sim.body.translation().y).toBeGreaterThan(4);
+
+    // Move off an open_drop section (x=76, z=20 is outside segment width 12) -> falls under gravity
+    sim.reset({ x: 76, y: 7.0, z: 20 });
+    for (let i = 0; i < 100; i += 1) sim.step([]);
+    expect(sim.body.translation().y).toBeLessThan(level.bounds.minY!);
+    expect(manager.isOutOfBounds(sim.body.translation())).toBe(true);
+
+    // Push raft into walled segment edge (x=10, z=6.4) -> wall repulsion + zero friction rebounds inward
+    sim.reset({ x: 10, y: 8.8, z: 6.4 });
+    sim.body.setLinvel({ x: 2, y: 0, z: 4 }, true);
+    for (let i = 0; i < 20; i += 1) sim.step([]);
+    expect(sim.body.translation().z).toBeLessThan(6.4);
+    expect(sim.body.translation().x).toBeGreaterThan(10);
+
+    sim.dispose();
+  });
+
+  it('traverses all 5 levels from startPosition to finishZone on the seamless TriMesh floor', () => {
+    for (const level of LEVELS) {
+      const sim = new RaftSimulation([], level.startPosition, level.trackGeometry.segments);
+      const finish = level.finishZone.position;
+      const waypoints = [
+        ...level.trackGeometry.segments.map((s) => s.to),
+        finish
+      ];
+      let wpIdx = 0;
+      let reached = false;
+
+      for (let tick = 0; tick < 4500; tick += 1) {
+        const pos = sim.body.translation();
+        if (
+          Math.abs(pos.x - finish.x) <= level.finishZone.width * 0.5 &&
+          Math.abs(pos.z - finish.z) <= level.finishZone.depth * 0.5
+        ) {
+          reached = true;
+          break;
+        }
+
+        while (wpIdx < waypoints.length - 1) {
+          const wp = waypoints[wpIdx]!;
+          if (Math.hypot(wp.x - pos.x, wp.z - pos.z) < 4.5) {
+            wpIdx += 1;
+          } else {
+            break;
+          }
+        }
+
+        const target = waypoints[wpIdx]!;
+        const dirX = target.x - pos.x;
+        const dirZ = target.z - pos.z;
+        const dist = Math.hypot(dirX, dirZ) || 1;
+        sim.body.applyImpulse({ x: (dirX / dist) * 4.5, y: 0, z: (dirZ / dist) * 4.5 }, true);
+        sim.step([]);
+      }
+
+      const finalPos = sim.body.translation();
+      expect(
+        reached,
+        `Failed to reach finish on ${level.id}: pos=(${finalPos.x.toFixed(1)}, ${finalPos.y.toFixed(1)}, ${finalPos.z.toFixed(1)}), finish=(${finish.x}, ${finish.y}, ${finish.z})`
+      ).toBe(true);
+      sim.dispose();
+    }
   });
 });

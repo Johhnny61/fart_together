@@ -49,10 +49,16 @@ export interface NetworkObstacleMeta {
 export interface ServerGameStateView {
   phase: RoomPhase;
   levelId: string;
+  currentLevelIndex: number;
+  totalLevels: number;
   checkpointIndex: number;
   countdownRemainingMs: number;
+  levelElapsedMs: number;
+  totalCampaignMs: number;
+  nextLevelCountdownMs: number;
   raftHealth: number;
   maxRaftHealth: number;
+  deathCount: number;
   tick: number;
   startedAtTick: number;
   serverTimeMs: number;
@@ -97,10 +103,17 @@ export interface NetworkClientCallbacks {
     roomId: string;
     phase: RoomPhase;
     levelId: string;
+    currentLevelIndex: number;
+    totalLevels: number;
     checkpointIndex: number;
     countdownRemainingMs: number;
+    levelElapsedMs: number;
+    totalCampaignMs: number;
+    nextLevelCountdownMs: number;
     raftHealth: number;
     maxRaftHealth: number;
+    deathCount: number;
+    raftX: number;
     sessionId: string;
     players: NetworkPlayerMeta[];
   }) => void;
@@ -122,7 +135,7 @@ export class NetworkClient {
   private readonly pendingInputs: PendingInputEntry[] = [];
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private disposed = false;
-  private lastRoomPhase: RoomPhase = 'WAITING';
+  private lastRoomPhase: RoomPhase = 'LOBBY';
   private localPredictedAngle?: number;
 
   constructor(
@@ -173,6 +186,16 @@ export class NetworkClient {
     this.room.send(CLIENT_MESSAGE.selectLevel, { levelId });
   }
 
+  sendNextLevel(): void {
+    if (!this.room) return;
+    this.room.send(CLIENT_MESSAGE.nextLevel, {});
+  }
+
+  sendRestartCampaign(): void {
+    if (!this.room) return;
+    this.room.send(CLIENT_MESSAGE.restartCampaign, {});
+  }
+
   sendInput(move: -1 | 0 | 1, gas: boolean, dt = GAME_CONFIG.simulation.fixedTimeStepSeconds): PlayerInputCommand | undefined {
     if (!this.room || this.status !== 'connected') return undefined;
     const command: PlayerInputCommand = {
@@ -180,7 +203,7 @@ export class NetworkClient {
       gas,
       sequence: this.nextSequence++
     };
-    if (this.lastRoomPhase === 'PLAYING' && this.localPredictedAngle !== undefined && move !== 0) {
+    if (this.lastRoomPhase === 'RACING' && this.localPredictedAngle !== undefined && move !== 0) {
       this.localPredictedAngle += move * GAME_CONFIG.character.orbitSpeedRadiansPerSecond * dt;
     }
     this.pendingInputs.push({ command, dt });
@@ -198,7 +221,7 @@ export class NetworkClient {
     const localPlayer = sampled.players.get(this.room.sessionId);
     if (localPlayer && localPlayer.status === 'connected') {
       this.pruneAcknowledgedInputs(localPlayer.lastProcessedInputSequence);
-      if (this.localPredictedAngle === undefined || this.lastRoomPhase !== 'PLAYING') {
+      if (this.localPredictedAngle === undefined || this.lastRoomPhase !== 'RACING') {
         this.localPredictedAngle = localPlayer.orbitAngle;
       } else {
         const diff = shortestAngleDelta(this.localPredictedAngle, localPlayer.orbitAngle);
@@ -258,16 +281,23 @@ export class NetworkClient {
     this.setStatus('connected');
 
     room.onStateChange((state) => {
-      this.lastRoomPhase = state.phase ?? 'WAITING';
+      this.lastRoomPhase = state.phase ?? 'LOBBY';
       this.pushSnapshot(state);
       this.callbacks.onRoomChange?.({
         roomId: room.roomId,
         phase: this.lastRoomPhase,
-        levelId: state.levelId ?? 'training',
+        levelId: state.levelId ?? 'canyon-start',
+        currentLevelIndex: state.currentLevelIndex ?? 0,
+        totalLevels: state.totalLevels ?? 5,
         checkpointIndex: state.checkpointIndex ?? 0,
         countdownRemainingMs: state.countdownRemainingMs ?? 0,
+        levelElapsedMs: state.levelElapsedMs ?? 0,
+        totalCampaignMs: state.totalCampaignMs ?? 0,
+        nextLevelCountdownMs: state.nextLevelCountdownMs ?? 0,
         raftHealth: state.raftHealth ?? 4,
         maxRaftHealth: state.maxRaftHealth ?? 4,
+        deathCount: state.deathCount ?? 0,
+        raftX: state.raft?.position?.x ?? 0,
         sessionId: room.sessionId,
         players: this.getPlayersMeta()
       });

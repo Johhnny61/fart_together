@@ -3,15 +3,14 @@ import {
   Color4,
   DefaultRenderingPipeline,
   DirectionalLight,
-  DynamicTexture,
   Engine,
   HemisphericLight,
+  Mesh,
   MeshBuilder,
   PointLight,
   Scene,
   ShadowGenerator,
   StandardMaterial,
-  Texture,
   TransformNode,
   Vector3
 } from '@babylonjs/core';
@@ -20,6 +19,7 @@ import { GAME_CONFIG, getLevelById } from '@fart-together/game-config';
 import { CameraController } from './camera';
 import { CharacterManager } from './characters';
 import { CharacterControlSystem } from './controls';
+import { ColliderDebugRenderer } from './debug/ColliderDebugRenderer';
 import { WaterEffects } from './effects/WaterEffects';
 import type { InputManager } from './input/InputManager';
 import { LevelVisuals } from './levels/LevelVisuals';
@@ -41,11 +41,14 @@ export class SceneManager {
   private readonly camera: CameraController;
   private readonly input: InputManager;
   private readonly waterEffects: WaterEffects;
-  private waterTexture?: DynamicTexture;
+  private readonly colliderDebug: ColliderDebugRenderer;
+  private readonly onDebugKeyDown?: (event: KeyboardEvent) => void;
+  private skyMesh?: Mesh;
+  private cloudSeaMesh?: Mesh;
   private pipeline?: DefaultRenderingPipeline;
   private obstacles: ObstacleManager;
   private levelVisuals: LevelVisuals;
-  private currentLevelId = 'training';
+  private currentLevelId = 'canyon-start';
   private activeCheckpointIndex = 0;
   private networkClient?: NetworkClient;
   private inputAccumulator = 0;
@@ -62,8 +65,9 @@ export class SceneManager {
     this.input = input;
     this.scene = new Scene(engine);
     this.scene.clearColor = new Color4(0.28, 0.8, 0.93, 1);
-    this.scene.fogMode = Scene.FOGMODE_EXP2;
-    this.scene.fogDensity = 0.006;
+    this.scene.fogMode = Scene.FOGMODE_LINEAR;
+    this.scene.fogStart = 150;
+    this.scene.fogEnd = 500;
     this.scene.fogColor = new Color3(0.28, 0.8, 0.93);
 
     this.createLighting();
@@ -98,9 +102,37 @@ export class SceneManager {
     this.obstacles = new ObstacleManager(initialLevel.obstacles, this.scene, this.shadows);
     this.levelVisuals = new LevelVisuals(initialLevel, this.scene, this.shadows);
     this.waterEffects = new WaterEffects(this.scene);
+    this.colliderDebug = new ColliderDebugRenderer(this.scene);
+    this.colliderDebug.setLevel(initialLevel);
+    if (typeof window !== 'undefined') {
+      const search = window.location?.search ?? '';
+      const debugFlag =
+        search.includes('debugColliders=1') ||
+        search.includes('debugColliders=true') ||
+        Boolean((window as { __debugColliders?: boolean }).__debugColliders);
+      if (debugFlag) {
+        this.colliderDebug.setEnabled(true);
+      }
+      this.onDebugKeyDown = (event: KeyboardEvent) => {
+        if (event.code === 'F3' || event.key === 'F3') {
+          event.preventDefault();
+          this.colliderDebug.toggle();
+        }
+      };
+      window.addEventListener('keydown', this.onDebugKeyDown);
+    }
+    this.updateCameraTrackForward(initialLevel.startPosition);
     this.createPostProcessing();
     this.createIslandCluster();
     this.createRouteMarkers();
+  }
+
+  setDebugColliders(enabled: boolean): void {
+    this.colliderDebug.setEnabled(enabled);
+  }
+
+  toggleDebugColliders(): boolean {
+    return this.colliderDebug.toggle();
   }
 
   setNetworkClient(client?: NetworkClient): void {
@@ -120,11 +152,13 @@ export class SceneManager {
     this.levelVisuals.dispose();
     this.obstacles = new ObstacleManager(level.obstacles, this.scene, this.shadows);
     this.levelVisuals = new LevelVisuals(level, this.scene, this.shadows);
+    this.colliderDebug.setLevel(level);
+    this.updateCameraTrackForward(level.startPosition);
   }
 
   triggerSplash(): void {
-    this.waterEffects.triggerCollisionSplash();
-    this.camera.triggerShake(0.2, 0.3);
+    this.waterEffects.triggerWipeoutExplosion();
+    this.camera.triggerShake(0.25, 0.35);
   }
 
   triggerGasRecoil(): void {
@@ -159,8 +193,13 @@ export class SceneManager {
           sampled.raft.rotationY,
           sampled.raft.linearVelocity
         );
+        const localMove = this.input.getMoveAxis();
+        const localId = this.networkClient.sessionId;
         sampled.players.forEach((player, id) => {
-          this.characters.setCharacterOrbit(id, player.orbitAngle, 1);
+          const isLocal = id === localId;
+          const sign = isLocal ? (localMove > 0 ? 1 : localMove < 0 ? -1 : 0) : 0;
+          this.characters.setCharacterOrbit(id, player.orbitAngle, sign);
+          this.characters.setCharacterMoving(id, isLocal && sign !== 0);
           this.characters.setCharacterGasActive(id, player.gasActive);
         });
         this.obstacles.update(this.elapsedSeconds, sampled.obstacles);
@@ -181,17 +220,20 @@ export class SceneManager {
       this.obstacles.update(this.elapsedSeconds);
     }
 
-    this.characters.update(deltaSeconds);
-    this.camera.update(deltaSeconds);
     const raftPos = this.raft.getPosition();
     const raftVel = this.raft.getLinearVelocity();
+    this.updateCameraTrackForward(raftPos);
+    this.characters.update(deltaSeconds);
+    this.camera.update(deltaSeconds);
+    this.skyMesh?.position.copyFrom(this.camera.camera.position);
+    if (this.cloudSeaMesh) {
+      this.cloudSeaMesh.position.x = this.camera.camera.position.x;
+      this.cloudSeaMesh.position.z = this.camera.camera.position.z;
+    }
     const speed = Math.hypot(raftVel.x, raftVel.z);
     this.waterEffects.update(deltaSeconds, raftPos, speed);
+    this.colliderDebug.update(this.elapsedSeconds, raftPos, this.raft.visual.root.rotation.y);
     this.levelVisuals.updateCheckpointProgress(this.activeCheckpointIndex, this.elapsedSeconds);
-    if (this.waterTexture) {
-      this.waterTexture.uOffset = (this.elapsedSeconds * 0.04) % 1;
-      this.waterTexture.vOffset = (this.elapsedSeconds * 0.025) % 1;
-    }
     const pulse = Math.sin(this.elapsedSeconds * 0.85) * 0.025;
     this.waterMaterial.diffuseColor = new Color3(0.04, 0.6 + pulse, 0.78 + pulse);
     this.accentMaterials.forEach((material, index) => {
@@ -207,8 +249,11 @@ export class SceneManager {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    if (typeof window !== 'undefined' && this.onDebugKeyDown) {
+      window.removeEventListener('keydown', this.onDebugKeyDown);
+    }
+    this.colliderDebug.dispose();
     this.pipeline?.dispose();
-    this.waterTexture?.dispose();
     this.waterEffects.dispose();
     this.levelVisuals.dispose();
     this.obstacles.dispose();
@@ -242,43 +287,21 @@ export class SceneManager {
   }
 
   private createWater(): StandardMaterial {
-    const water = MeshBuilder.CreateGround(
-      'water',
-      { width: 220, height: 220, subdivisions: 24 },
+    const cloudSea = MeshBuilder.CreateGround(
+      'sky-cloud-sea',
+      { width: 2400, height: 2400, subdivisions: 8 },
       this.scene
     );
-    const material = new StandardMaterial('water-material', this.scene);
-    material.diffuseColor = new Color3(0.04, 0.6, 0.78);
-    material.emissiveColor = new Color3(0.02, 0.22, 0.34);
-    material.specularColor = new Color3(0.9, 0.98, 1);
-    material.specularPower = 112;
-
-    if (typeof document !== 'undefined') {
-      const tex = new DynamicTexture('water-ripple-tex', { width: 256, height: 256 }, this.scene, true);
-      const ctx = tex.getContext() as CanvasRenderingContext2D;
-      const grad = ctx.createRadialGradient(128, 128, 18, 128, 128, 140);
-      grad.addColorStop(0, '#3be0f5');
-      grad.addColorStop(1, '#0c7fb3');
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, 256, 256);
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
-      ctx.lineWidth = 3;
-      for (let i = 0; i < 6; i += 1) {
-        ctx.beginPath();
-        ctx.arc((i * 47) % 256, (i * 83) % 256, 18 + (i % 3) * 9, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      tex.update();
-      tex.wrapU = Texture.WRAP_ADDRESSMODE;
-      tex.wrapV = Texture.WRAP_ADDRESSMODE;
-      tex.uScale = 18;
-      tex.vScale = 18;
-      material.diffuseTexture = tex;
-      this.waterTexture = tex;
-    }
-
-    water.material = material;
-    water.receiveShadows = true;
+    cloudSea.position.y = -18;
+    const material = new StandardMaterial('sky-cloud-material', this.scene);
+    material.diffuseColor = Color3.FromHexString('#b8ecff');
+    material.emissiveColor = Color3.FromHexString('#7fd3f8');
+    material.specularColor = Color3.Black();
+    cloudSea.material = material;
+    cloudSea.isPickable = false;
+    cloudSea.refreshBoundingInfo(true);
+    cloudSea.alwaysSelectAsActiveMesh = true;
+    this.cloudSeaMesh = cloudSea;
     return material;
   }
 
@@ -305,13 +328,16 @@ export class SceneManager {
   }
 
   private createSkyAndClouds(): void {
-    const sky = MeshBuilder.CreateSphere('sky', { diameter: 170, segments: 24 }, this.scene);
+    const sky = MeshBuilder.CreateSphere('sky', { diameter: 4200, segments: 24 }, this.scene);
     sky.isPickable = false;
+    sky.alwaysSelectAsActiveMesh = true;
     const skyMaterial = new StandardMaterial('sky-material', this.scene);
     skyMaterial.backFaceCulling = false;
     skyMaterial.disableLighting = true;
     skyMaterial.emissiveColor = new Color3(0.24, 0.74, 0.94);
     sky.material = skyMaterial;
+    sky.refreshBoundingInfo(true);
+    this.skyMesh = sky;
 
     const cloudMaterial = new StandardMaterial('cloud-material', this.scene);
     cloudMaterial.diffuseColor = new Color3(0.96, 0.99, 1);
@@ -342,43 +368,90 @@ export class SceneManager {
   }
 
   private createIslandCluster(): void {
+    // Huge flat-topped terracotta canyon mesas with green grass caps around the aqueduct
     [
-      new Vector3(-18, 0, -9),
-      new Vector3(17, 0, -13),
-      new Vector3(-12, 0, 17),
-      new Vector3(19, 0, 13)
-    ].forEach((position, index) => this.createIsland(position, [5.2, 4, 3.65, 5.5][index]!, index));
+      new Vector3(15, -18, -32),
+      new Vector3(65, -18, 34),
+      new Vector3(110, -18, -36),
+      new Vector3(155, -18, 32),
+      new Vector3(-28, -18, 0),
+      new Vector3(200, -18, -22)
+    ].forEach((position, index) =>
+      this.createIsland(position, [14, 16, 15, 13, 12, 16][index]!, index)
+    );
   }
 
   private createIsland(position: Vector3, radius: number, index: number): void {
+    const mesaHeight = 22 + (index % 3) * 4;
     const base = MeshBuilder.CreateCylinder(
-      `island-rock-${index}`,
-      { diameterTop: radius * 1.62, diameterBottom: radius * 1.95, height: 1.9, tessellation: 16 },
+      `canyon-mesa-${index}`,
+      { diameterTop: radius * 1.48, diameterBottom: radius * 2.08, height: mesaHeight, tessellation: 18 },
       this.scene
     );
-    base.position = position.add(new Vector3(0, 0.15, 0));
-    base.material = this.createMaterial(`island-rock-material-${index}`, '#e89a4e', '#7e453c');
+    base.position = position.add(new Vector3(0, mesaHeight * 0.5, 0));
+    const mesaMat = this.createMaterial(
+      `canyon-mesa-mat-${index}`,
+      index % 2 === 0 ? '#e57a44' : '#d86234',
+      '#7a2f15'
+    );
+    mesaMat.emissiveColor = new Color3(0.22, 0.08, 0.02);
+    base.material = mesaMat;
+    base.refreshBoundingInfo(true);
+    base.alwaysSelectAsActiveMesh = true;
     this.shadows.addShadowCaster(base);
     base.receiveShadows = true;
 
     const grass = MeshBuilder.CreateCylinder(
-      `island-grass-${index}`,
-      { diameterTop: radius * 1.48, diameterBottom: radius * 1.58, height: 0.32, tessellation: 16 },
+      `canyon-grass-${index}`,
+      { diameterTop: radius * 1.44, diameterBottom: radius * 1.49, height: 1.0, tessellation: 18 },
       this.scene
     );
-    grass.position = position.add(new Vector3(0, 1.18, 0));
-    grass.material = this.createMaterial(`island-grass-material-${index}`, '#76cb62', '#307d50');
+    grass.position = position.add(new Vector3(0, mesaHeight + 0.45, 0));
+    const grassMat = this.createMaterial(`canyon-grass-mat-${index}`, '#74d458', '#2a6b31');
+    grassMat.emissiveColor = new Color3(0.08, 0.2, 0.05);
+    grass.material = grassMat;
+    grass.refreshBoundingInfo(true);
+    grass.alwaysSelectAsActiveMesh = true;
     this.shadows.addShadowCaster(grass);
+
+    // Stylized bushes & rounded boulders on top of the mesa
+    const bushMat = this.createMaterial(`canyon-bush-mat-${index}`, '#4ebc5e', '#1c5c30');
+    const rockMat = this.createMaterial(`canyon-rock-mat-${index}`, '#b89f8d', '#4f4035');
+    for (let i = 0; i < 3; i += 1) {
+      const a = (i / 3) * Math.PI * 2 + index * 0.6;
+      const r = radius * 0.48;
+      const bush = MeshBuilder.CreateSphere(
+        `canyon-bush-${index}-${i}`,
+        { diameter: 1.8, segments: 10 },
+        this.scene
+      );
+      bush.position = position.add(new Vector3(Math.cos(a) * r, mesaHeight + 1.2, Math.sin(a) * r));
+      bush.scaling = new Vector3(1.2, 0.8, 1.1);
+      bush.material = bushMat;
+      this.shadows.addShadowCaster(bush);
+
+      const rock = MeshBuilder.CreateSphere(
+        `canyon-boulder-${index}-${i}`,
+        { diameter: 1.3, segments: 8 },
+        this.scene
+      );
+      rock.position = position.add(
+        new Vector3(Math.cos(a + 0.9) * r * 0.8, mesaHeight + 1.05, Math.sin(a + 0.9) * r * 0.8)
+      );
+      rock.scaling = new Vector3(1.15, 0.65, 0.95);
+      rock.material = rockMat;
+      this.shadows.addShadowCaster(rock);
+    }
 
     const count = index % 2 === 0 ? 3 : 2;
     for (let treeIndex = 0; treeIndex < count; treeIndex += 1) {
       const angle = (treeIndex / count) * TAU + index;
       this.createPalm(
         position.add(
-          new Vector3(Math.cos(angle) * radius * 0.42, 1.35, Math.sin(angle) * radius * 0.42)
+          new Vector3(Math.cos(angle) * radius * 0.35, mesaHeight + 0.9, Math.sin(angle) * radius * 0.35)
         ),
         `palm-${index}-${treeIndex}`,
-        0.8 + (treeIndex % 2) * 0.2
+        1.2 + (treeIndex % 2) * 0.25
       );
     }
   }
@@ -440,6 +513,31 @@ export class SceneManager {
 
   private get shadows(): ShadowGenerator {
     return (this.scene.metadata as { shadows: ShadowGenerator }).shadows;
+  }
+
+  private updateCameraTrackForward(raftPos: { x: number; z: number }): void {
+    const level = getLevelById(this.currentLevelId);
+    const segments = level.trackGeometry.segments;
+    if (segments.length === 0) return;
+
+    let bestDistSq = Number.POSITIVE_INFINITY;
+    let bestDir = { x: 1, z: 0 };
+    for (const seg of segments) {
+      const dx = seg.to.x - seg.from.x;
+      const dz = seg.to.z - seg.from.z;
+      const lenSq = dx * dx + dz * dz;
+      if (lenSq < 0.001) continue;
+      const t = Math.max(0, Math.min(1, ((raftPos.x - seg.from.x) * dx + (raftPos.z - seg.from.z) * dz) / lenSq));
+      const px = seg.from.x + dx * t;
+      const pz = seg.from.z + dz * t;
+      const distSq = (raftPos.x - px) ** 2 + (raftPos.z - pz) ** 2;
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        const len = Math.sqrt(lenSq);
+        bestDir = { x: dx / len, z: dz / len };
+      }
+    }
+    this.camera.setTrackForward(bestDir);
   }
 
   private createMaterial(name: string, diffuseHex: string, shadowHex: string): StandardMaterial {

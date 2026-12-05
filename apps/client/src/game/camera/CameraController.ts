@@ -11,6 +11,8 @@ export interface CameraRaftPort {
 export class CameraController {
   readonly camera: ArcRotateCamera;
   private readonly smoothedTarget = Vector3.Zero();
+  private readonly smoothedTrackForward = new Vector3(1, 0, 0);
+  private trackForward?: Vector3;
   private trackWidth = Number.POSITIVE_INFINITY;
   private shakeRemaining = 0;
   private shakeIntensity = 0;
@@ -30,10 +32,12 @@ export class CameraController {
       Vector3.Zero(),
       scene
     );
-    this.camera.lowerBetaLimit = config.heightAngle;
-    this.camera.upperBetaLimit = config.heightAngle;
-    this.camera.lowerRadiusLimit = config.minimumDistance;
-    this.camera.upperRadiusLimit = config.maximumDistance;
+    this.camera.minZ = 0.5;
+    this.camera.maxZ = 2500;
+    this.camera.lowerBetaLimit = 0.2;
+    this.camera.upperBetaLimit = 1.45;
+    this.camera.lowerRadiusLimit = 8;
+    this.camera.upperRadiusLimit = 35;
     this.camera.panningSensibility = 0;
     this.camera.inertia = 0;
     this.camera.checkCollisions = true;
@@ -54,6 +58,17 @@ export class CameraController {
     this.trackWidth = Math.max(width, 0);
   }
 
+  /** Locks camera heading to the aqueduct spline flow, independent of raft spin. */
+  setTrackForward(forward: { x: number; z: number }): void {
+    const len = Math.hypot(forward.x, forward.z);
+    if (len < 0.001) return;
+    const next = new Vector3(forward.x / len, 0, forward.z / len);
+    if (!this.trackForward) {
+      this.smoothedTrackForward.copyFrom(next);
+    }
+    this.trackForward = next;
+  }
+
   triggerShake(durationSeconds = 0.15, intensity = 0.24): void {
     this.shakeRemaining = Math.max(this.shakeRemaining, durationSeconds);
     this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
@@ -63,6 +78,36 @@ export class CameraController {
     if (this.disposed) return;
 
     const position = this.raft.getPosition();
+
+    if (this.trackForward) {
+      const fwdAlpha = 1 - Math.exp(-3.2 * Math.max(0, deltaSeconds));
+      Vector3.LerpToRef(this.smoothedTrackForward, this.trackForward, fwdAlpha, this.smoothedTrackForward);
+      if (this.smoothedTrackForward.lengthSquared() > 0.0001) {
+        this.smoothedTrackForward.normalize();
+      }
+
+      const lookTarget = new Vector3(
+        position.x + this.smoothedTrackForward.x * 5,
+        position.y + 0.5,
+        position.z + this.smoothedTrackForward.z * 5
+      );
+      Vector3.LerpToRef(
+        this.smoothedTarget,
+        lookTarget,
+        smoothFactor(this.config.targetSmoothing, deltaSeconds),
+        this.smoothedTarget
+      );
+
+      const cameraPos = new Vector3(
+        position.x - this.smoothedTrackForward.x * 14,
+        position.y + 11,
+        position.z - this.smoothedTrackForward.z * 14
+      );
+      this.applyTargetWithShake(deltaSeconds);
+      this.camera.setPosition(cameraPos);
+      return;
+    }
+
     const velocity = this.raft.getLinearVelocity();
     const horizontalVelocity = new Vector3(velocity.x, 0, velocity.z);
     const speed = horizontalVelocity.length();
@@ -87,6 +132,20 @@ export class CameraController {
       smoothFactor(this.config.targetSmoothing, deltaSeconds),
       this.smoothedTarget
     );
+    this.applyTargetWithShake(deltaSeconds);
+
+    const desiredAlpha = cameraAlphaFromForward(forward);
+    this.camera.alpha = smoothAngle(
+      this.camera.alpha,
+      desiredAlpha,
+      smoothFactor(this.config.rotationSmoothing, deltaSeconds)
+    );
+    this.camera.radius +=
+      (targetDistance - this.camera.radius) *
+      smoothFactor(this.config.distanceSmoothing, deltaSeconds);
+  }
+
+  private applyTargetWithShake(deltaSeconds: number): void {
     if (this.shakeRemaining > 0) {
       this.shakeRemaining = Math.max(0, this.shakeRemaining - deltaSeconds);
       this.shakeElapsed += deltaSeconds;
@@ -98,16 +157,6 @@ export class CameraController {
     } else {
       this.camera.setTarget(this.smoothedTarget);
     }
-
-    const desiredAlpha = cameraAlphaFromForward(forward);
-    this.camera.alpha = smoothAngle(
-      this.camera.alpha,
-      desiredAlpha,
-      smoothFactor(this.config.rotationSmoothing, deltaSeconds)
-    );
-    this.camera.radius +=
-      (targetDistance - this.camera.radius) *
-      smoothFactor(this.config.distanceSmoothing, deltaSeconds);
   }
 
   dispose(): void {

@@ -43,12 +43,18 @@ export const ObstacleState = schema({
 export type ObstacleState = SchemaType<typeof ObstacleState>;
 
 export const GameState = schema({
-  phase: t.string<RoomPhase>().default('WAITING'),
-  levelId: t.string().default('training'),
+  phase: t.string<RoomPhase>().default('LOBBY'),
+  levelId: t.string().default('canyon-start'),
+  currentLevelIndex: t.number().default(0),
+  totalLevels: t.number().default(5),
   checkpointIndex: t.number().default(0),
   countdownRemainingMs: t.number().default(0),
+  levelElapsedMs: t.number().default(0),
+  totalCampaignMs: t.number().default(0),
+  nextLevelCountdownMs: t.number().default(0),
   raftHealth: t.number().default(4),
   maxRaftHealth: t.number().default(4),
+  deathCount: t.number().default(0),
   tick: t.number().default(0),
   startedAtTick: t.number().default(0),
   serverTimeMs: t.number().default(0),
@@ -66,10 +72,16 @@ export function setVec3(target: Vec3State, x: number, y: number, z: number): voi
 
 export function createGameState(): GameState {
   const state = new GameState();
-  state.phase = 'WAITING';
-  state.levelId = 'training';
+  state.phase = 'LOBBY';
+  state.levelId = 'canyon-start';
+  state.currentLevelIndex = 0;
+  state.totalLevels = 5;
   state.checkpointIndex = 0;
   state.countdownRemainingMs = 0;
+  state.levelElapsedMs = 0;
+  state.totalCampaignMs = 0;
+  state.nextLevelCountdownMs = 0;
+  state.deathCount = 0;
   state.tick = 0;
   state.startedAtTick = 0;
   state.raft.position = new Vec3State();

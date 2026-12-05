@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { getLevelById } from '@fart-together/game-config';
 import { PROTOCOL_VERSION, SERVER_EVENT } from '@fart-together/shared';
 import { AudioManager, type AudioVolumeSettings } from './game/audio/AudioManager';
 import { EngineManager } from './game/EngineManager';
@@ -13,8 +14,10 @@ import './styles.css';
 
 function getServerUrl(): { serverUrl: string; inviteRoomId?: string } {
   const params = new URLSearchParams(window.location.search);
+  const envUrl = import.meta.env.VITE_SERVER_URL?.trim();
   const host = window.location.hostname || 'localhost';
-  const serverUrl = params.get('server') || `ws://${host}:2567`;
+  const fallbackUrl = host === 'localhost' || host === '127.0.0.1' ? 'ws://localhost:2567' : `ws://${host}:2567`;
+  const serverUrl = params.get('server') || envUrl || fallbackUrl;
   const inviteRoomId = params.get('room') || undefined;
   return { serverUrl, inviteRoomId };
 }
@@ -27,6 +30,7 @@ function GameShell() {
   const setConnectionStatus = useGameStore((s) => s.setConnectionStatus);
   const setRoomSnapshot = useGameStore((s) => s.setRoomSnapshot);
   const setLastEvent = useGameStore((s) => s.setLastEvent);
+  const setGasEnergy = useGameStore((s) => s.setGasEnergy);
   const setErrorMessage = useGameStore((s) => s.setErrorMessage);
   const setModal = useGameStore((s) => s.setModal);
   const setAudioSettings = useGameStore((s) => s.setAudioSettings);
@@ -52,7 +56,11 @@ function GameShell() {
     const networkClient = new NetworkClient(serverUrl, {
       onStatusChange: (status) => setConnectionStatus(status),
       onRoomChange: (info) => {
-        setRoomSnapshot(info);
+        const lvl = getLevelById(info.levelId);
+        const startX = lvl.startPosition.x;
+        const finishX = lvl.finishZone.position.x;
+        const trackProgress = Math.max(0, Math.min(1, (info.raftX - startX) / Math.max(1, finishX - startX)));
+        setRoomSnapshot({ ...info, trackProgress });
         sceneRef.current?.syncNetworkPlayers(info.players);
         sceneRef.current?.setLevel(info.levelId, info.checkpointIndex);
       },
@@ -73,6 +81,15 @@ function GameShell() {
     let cancelled = false;
     let lastFpsUpdate = 0;
     let wasGasPressed = false;
+    let lastTickMs = performance.now();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.code === 'Escape' && useGameStore.getState().screen === 'playing') {
+        const currentModal = useGameStore.getState().modal;
+        setModal(currentModal === 'pause' ? 'none' : 'pause');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
 
     void SceneManager.create(engineManager.instance, input).then((manager) => {
       if (cancelled) {
@@ -93,6 +110,9 @@ function GameShell() {
       }
 
       engineManager.start(() => {
+        const now = performance.now();
+        const dt = Math.min((now - lastTickMs) / 1000, 0.05);
+        lastTickMs = now;
         const gasPressed = input.isPressed('gas');
         if (gasPressed && !wasGasPressed) {
           audio.playGas();
@@ -100,8 +120,15 @@ function GameShell() {
         }
         wasGasPressed = gasPressed;
 
+        const currentEnergy = useGameStore.getState().gasEnergy;
+        const nextEnergy = gasPressed
+          ? Math.max(0, currentEnergy - dt * 18)
+          : Math.min(100, currentEnergy + dt * 60);
+        if (Math.abs(nextEnergy - currentEnergy) > 0.25) {
+          setGasEnergy(nextEnergy);
+        }
+
         manager.render();
-        const now = performance.now();
         if (now - lastFpsUpdate > 500) {
           lastFpsUpdate = now;
           setRenderFps(Math.round(engineManager.instance.getFps()));
@@ -112,6 +139,7 @@ function GameShell() {
 
     return () => {
       cancelled = true;
+      window.removeEventListener('keydown', onKeyDown);
       setSceneReady(false);
       audio.dispose();
       networkClient.dispose();
@@ -121,7 +149,7 @@ function GameShell() {
       input.dispose();
       engineManager.dispose();
     };
-  }, [setConnectionStatus, setErrorMessage, setLastEvent, setRoomSnapshot, setSceneReady]);
+  }, [setConnectionStatus, setErrorMessage, setGasEnergy, setLastEvent, setModal, setRoomSnapshot, setSceneReady]);
 
   const actions: UiActions = useMemo(
     () => ({
@@ -160,6 +188,12 @@ function GameShell() {
       onStartRace: () => {
         networkRef.current?.sendStart();
       },
+      onNextLevel: () => {
+        networkRef.current?.sendNextLevel();
+      },
+      onRestartCampaign: () => {
+        networkRef.current?.sendRestartCampaign();
+      },
       onLeaveRoom: () => {
         audioRef.current.stopMusic();
         void networkRef.current?.leave().then(() => resetSession());
@@ -179,18 +213,22 @@ function GameShell() {
   return (
     <main className="game-shell">
       <canvas ref={canvasRef} className="game-canvas" aria-label="Fart Together game viewport" />
-      <header className="game-brand" aria-label="Game status">
-        <span className="game-brand__eyebrow">CO-OP WATER RUN</span>
-        <h1>Fart Together</h1>
-      </header>
-      <aside className="scene-status">
-        <span className="scene-status__dot" />
-        <span>{sceneReady ? 'World online' : 'Preparing world'}</span>
-        <span className="scene-status__divider">·</span>
-        <span>{renderFps || '—'} FPS</span>
-        <span className="scene-status__divider">·</span>
-        <span>Protocol v{PROTOCOL_VERSION}</span>
-      </aside>
+      {screen !== 'playing' && (
+        <>
+          <header className="game-brand" aria-label="Game status">
+            <span className="game-brand__eyebrow">CO-OP WATER RUN</span>
+            <h1>Fart Together</h1>
+          </header>
+          <aside className="scene-status">
+            <span className="scene-status__dot" />
+            <span>{sceneReady ? 'World online' : 'Preparing world'}</span>
+            <span className="scene-status__divider">·</span>
+            <span>{renderFps || '—'} FPS</span>
+            <span className="scene-status__divider">·</span>
+            <span>Protocol v{PROTOCOL_VERSION}</span>
+          </aside>
+        </>
+      )}
       <GameOverlays actions={actions} />
       {screen === 'playing' && (
         <>

@@ -4,12 +4,32 @@ import type { LevelConfig, ObstacleConfig, SharedVec3 } from '@fart-together/sha
 export class LevelManager {
   private currentLevel: LevelConfig;
 
-  constructor(initialLevelId = 'training') {
+  constructor(initialLevelId = LEVELS[0]!.id) {
     this.currentLevel = getLevelById(initialLevelId);
   }
 
   get level(): LevelConfig {
     return this.currentLevel;
+  }
+
+  get currentLevelIndex(): number {
+    const idx = LEVELS.findIndex((l) => l.id === this.currentLevel.id);
+    return idx >= 0 ? idx : 0;
+  }
+
+  get totalLevels(): number {
+    return LEVELS.length;
+  }
+
+  hasNextLevel(): boolean {
+    return this.currentLevelIndex < LEVELS.length - 1;
+  }
+
+  advanceToNextLevel(): LevelConfig | undefined {
+    const next = LEVELS[this.currentLevelIndex + 1];
+    if (!next) return undefined;
+    this.currentLevel = next;
+    return next;
   }
 
   get availableLevels(): readonly LevelConfig[] {
@@ -38,7 +58,8 @@ export class LevelManager {
   }
 
   isOutOfBounds(position: SharedVec3): boolean {
-    const { minX, maxX, minZ, maxZ } = this.currentLevel.bounds;
+    const { minX, maxX, minZ, maxZ, minY } = this.currentLevel.bounds;
+    if (minY !== undefined && position.y < minY) return true;
     return position.x < minX || position.x > maxX || position.z < minZ || position.z > maxZ;
   }
 }

@@ -64,4 +64,18 @@ describe('CameraController', () => {
     controller.update(2);
     expect(controller.camera.radius).toBeLessThan(20);
   });
+
+  it('stays behind raft along trackForward even when the raft spins', () => {
+    const { controller, raft } = create();
+    controller.setTrackForward({ x: 1, z: 0 });
+    raft.position = { x: 10, y: 4, z: 0 };
+    raft.forward = { x: -1, y: 0, z: 0 }; // Raft facing backwards!
+    controller.update(1);
+
+    const camPos = controller.camera.position;
+    const target = controller.camera.getTarget();
+    expect(camPos.x).toBeLessThan(raft.position.x);
+    expect(camPos.y).toBeGreaterThan(raft.position.y + 8);
+    expect(target.x).toBeGreaterThan(raft.position.x);
+  });
 });

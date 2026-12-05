@@ -4,7 +4,6 @@ import {
   MeshBuilder,
   StandardMaterial,
   TransformNode,
-  Vector3,
   type Scene
 } from '@babylonjs/core';
 
@@ -14,11 +13,14 @@ export class WaterEffects {
   private readonly wakeRings: Mesh[] = [];
   private readonly wakeTrail: Mesh[] = [];
   private readonly splashDrops: Mesh[] = [];
+  private readonly explosionClouds: Mesh[] = [];
   private readonly ringMaterial: StandardMaterial;
   private readonly foamMaterial: StandardMaterial;
   private readonly splashMaterial: StandardMaterial;
+  private readonly explosionMaterial: StandardMaterial;
   private elapsed = 0;
   private burstRemaining = 0;
+  private explosionRemaining = 0;
   private trailIndex = 0;
   private trailTimer = 0;
 
@@ -85,15 +87,38 @@ export class WaterEffects {
       drop.setEnabled(false);
       this.splashDrops.push(drop);
     }
+
+    this.explosionMaterial = new StandardMaterial('wipeout-gas-mat', scene);
+    this.explosionMaterial.diffuseColor = Color3.FromHexString('#d9ff36');
+    this.explosionMaterial.emissiveColor = Color3.FromHexString('#7eff2e');
+    this.explosionMaterial.alpha = 0.88;
+
+    for (let i = 0; i < 12; i += 1) {
+      const puff = MeshBuilder.CreateSphere(
+        `wipeout-puff-${i}`,
+        { diameter: 0.95, segments: 10 },
+        scene
+      );
+      puff.parent = this.root;
+      puff.material = this.explosionMaterial;
+      puff.setEnabled(false);
+      this.explosionClouds.push(puff);
+    }
   }
 
   triggerCollisionSplash(): void {
     this.burstRemaining = 0.55;
   }
 
-  update(deltaSeconds: number, raftPos: { x: number; z: number }, speed: number): void {
+  triggerWipeoutExplosion(): void {
+    this.explosionRemaining = 1.1;
+    this.burstRemaining = 0.55;
+  }
+
+  update(deltaSeconds: number, raftPos: { x: number; y?: number; z: number }, speed: number): void {
     this.elapsed += deltaSeconds;
-    this.root.position.set(raftPos.x, 0, raftPos.z);
+    const waterY = (raftPos.y ?? 0.78) - 0.72;
+    this.root.position.set(raftPos.x, waterY, raftPos.z);
 
     const foamPulse = 1 + Math.sin(this.elapsed * 4.5) * 0.035;
     this.foamRing.scaling.set(foamPulse, 1, foamPulse);
@@ -111,7 +136,7 @@ export class WaterEffects {
       this.trailTimer = 0;
       const trail = this.wakeTrail[this.trailIndex % this.wakeTrail.length]!;
       this.trailIndex += 1;
-      trail.position.set(raftPos.x, 0.04, raftPos.z);
+      trail.position.set(raftPos.x, waterY + 0.04, raftPos.z);
       trail.scaling.set(1, 1, 1);
       trail.isVisible = true;
     }
@@ -140,6 +165,25 @@ export class WaterEffects {
       });
     } else {
       this.splashDrops.forEach((drop) => drop.setEnabled(false));
+    }
+
+    if (this.explosionRemaining > 0) {
+      this.explosionRemaining = Math.max(0, this.explosionRemaining - deltaSeconds);
+      const t = 1 - this.explosionRemaining / 1.1;
+      this.explosionClouds.forEach((puff, i) => {
+        const angle = (i / this.explosionClouds.length) * Math.PI * 2;
+        const radius = 0.6 + t * 3.8;
+        const scale = 0.8 + Math.sin(t * Math.PI) * 1.4;
+        puff.setEnabled(true);
+        puff.position.set(
+          Math.cos(angle) * radius,
+          0.5 + t * 2.4 + (i % 3) * 0.35,
+          Math.sin(angle) * radius
+        );
+        puff.scaling.set(scale, scale, scale);
+      });
+    } else {
+      this.explosionClouds.forEach((puff) => puff.setEnabled(false));
     }
   }
 

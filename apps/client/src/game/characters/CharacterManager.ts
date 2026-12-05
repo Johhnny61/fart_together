@@ -32,7 +32,7 @@ export class CharacterManager {
     }
 
     this.clear();
-    const seatRadius = this.raftConfig.radius + this.raftConfig.tubeThickness * 0.48;
+    const seatRadius = this.raftConfig.radius + this.raftConfig.tubeThickness * 1.15;
     distributeCharacterAngles(configurations.length).forEach((angle, index) => {
       const configuration = { ...configurations[index]!, angle };
       const visual = new CharacterVisual(this.scene, this.shadowGenerator, configuration);
@@ -68,7 +68,7 @@ export class CharacterManager {
   setCharacterOrbit(id: string, angle: number, facingSign: number): void {
     const visual = this.characters.get(id);
     if (!visual) return;
-    const seatRadius = this.raftConfig.radius + this.raftConfig.tubeThickness * 0.48;
+    const seatRadius = this.raftConfig.radius + this.raftConfig.tubeThickness * 1.15;
     const position = calculateCharacterPosition(0, 0, seatRadius, angle);
     const yaw = calculateInwardYaw(angle);
     visual.setOrbitPlacement(
@@ -96,7 +96,7 @@ export class CharacterManager {
       }
     }
 
-    const seatRadius = this.raftConfig.radius + this.raftConfig.tubeThickness * 0.48;
+    const seatRadius = this.raftConfig.radius + this.raftConfig.tubeThickness * 1.15;
     const angles = distributeCharacterAngles(Math.max(1, players.length));
     players.forEach((player, index) => {
       let visual = this.characters.get(player.id);

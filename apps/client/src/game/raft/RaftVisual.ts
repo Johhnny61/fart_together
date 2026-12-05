@@ -1,5 +1,6 @@
 import {
   Color3,
+  DynamicTexture,
   Mesh,
   MeshBuilder,
   Quaternion,
@@ -26,34 +27,44 @@ export class RaftVisual {
     const deckMaterial = this.createRubberMaterial(
       scene,
       'raft-deck-material',
-      '#ffe6a3',
+      '#d5e4b0',
       '#ffffff'
     );
-    deckMaterial.specularPower = 56;
+    deckMaterial.specularPower = 36;
+    if (typeof document !== 'undefined') {
+      const plankTex = new DynamicTexture('raft-plank-tex', { width: 256, height: 256 }, scene, true);
+      const ctx = plankTex.getContext() as CanvasRenderingContext2D;
+      const plankColors = ['#cbe0a3', '#dfd0a2', '#bfe09a', '#d8c598'];
+      const plankCount = 8;
+      const plankW = 256 / plankCount;
+      for (let i = 0; i < plankCount; i += 1) {
+        ctx.fillStyle = plankColors[i % plankColors.length]!;
+        ctx.fillRect(i * plankW, 0, plankW, 256);
+        ctx.fillStyle = 'rgba(90, 65, 35, 0.35)';
+        ctx.fillRect(i * plankW, 0, 3, 256);
+      }
+      plankTex.update();
+      deckMaterial.diffuseTexture = plankTex;
+    }
+
     const tubeMaterial = this.createRubberMaterial(
       scene,
       'raft-tube-material',
-      '#ff6a55',
-      '#b8284a'
+      '#e8cfa0',
+      '#fff4dd'
     );
-    tubeMaterial.specularPower = 88;
-    const trimMaterial = this.createRubberMaterial(
+    tubeMaterial.specularPower = 64;
+    const strapMaterial = this.createRubberMaterial(
       scene,
-      'raft-trim-material',
-      '#ffcb45',
-      '#ec7d27'
-    );
-    const seamMaterial = this.createRubberMaterial(
-      scene,
-      'raft-seam-material',
-      '#a72749',
-      '#551e45'
+      'raft-strap-material',
+      '#7a4a2a',
+      '#3d210f'
     );
     const handleMaterial = this.createRubberMaterial(
       scene,
       'raft-handle-material',
-      '#38b7c9',
-      '#116f90'
+      '#e63946',
+      '#ff9aa2'
     );
 
     const deck = this.addShadowCaster(
@@ -78,36 +89,20 @@ export class RaftVisual {
         'raft-outer-tube',
         {
           diameter: this.config.radius * 2.08,
-          thickness: this.config.tubeThickness,
+          thickness: this.config.tubeThickness * 1.25,
           tessellation: 48
         },
         scene
       ),
       shadowGenerator
     );
-    tube.position.y = 0.2;
+    tube.position.y = 0.22;
     tube.material = tubeMaterial;
     tube.parent = this.root;
 
-    const trim = this.addShadowCaster(
-      MeshBuilder.CreateTorus(
-        'raft-safety-trim',
-        {
-          diameter: this.config.radius * 2.18,
-          thickness: 0.105,
-          tessellation: 48
-        },
-        scene
-      ),
-      shadowGenerator
-    );
-    trim.position.y = 0.38;
-    trim.material = trimMaterial;
-    trim.parent = this.root;
-
-    this.createSeams(scene, shadowGenerator, seamMaterial);
+    this.createSeams(scene, shadowGenerator, strapMaterial);
     this.createHandles(scene, shadowGenerator, handleMaterial);
-    this.createCenterBadge(scene, shadowGenerator, trimMaterial);
+    this.createCenterBadge(scene, shadowGenerator, strapMaterial);
   }
 
   sync(position: RaftVector3, rotation: { x: number; y: number; z: number; w: number }): void {
@@ -143,24 +138,28 @@ export class RaftVisual {
       seam.parent = this.root;
     }
 
-    for (let index = 0; index < 4; index += 1) {
-      const angle = (index / 4) * Math.PI * 2 + Math.PI / 4;
-      const band = this.addShadowCaster(
-        MeshBuilder.CreateBox(
-          `raft-panel-band-${index}`,
-          { width: 0.08, height: 0.12, depth: this.config.tubeThickness * 1.42 },
+    for (let index = 0; index < 8; index += 1) {
+      const angle = (index / 8) * Math.PI * 2 + Math.PI / 8;
+      const strap = this.addShadowCaster(
+        MeshBuilder.CreateTorus(
+          `raft-strap-${index}`,
+          {
+            diameter: this.config.tubeThickness * 1.32,
+            thickness: 0.08,
+            tessellation: 16
+          },
           scene
         ),
         shadowGenerator
       );
-      band.position = new Vector3(
-        Math.cos(angle) * this.config.radius * 1.05,
-        0.18,
-        Math.sin(angle) * this.config.radius * 1.05
+      strap.position = new Vector3(
+        Math.cos(angle) * this.config.radius * 1.04,
+        0.22,
+        Math.sin(angle) * this.config.radius * 1.04
       );
-      band.rotation.y = -angle;
-      band.material = seamMaterial;
-      band.parent = this.root;
+      strap.rotation.y = -angle;
+      strap.material = seamMaterial;
+      strap.parent = this.root;
     }
   }
 
@@ -174,17 +173,18 @@ export class RaftVisual {
       const handle = this.addShadowCaster(
         MeshBuilder.CreateTorus(
           `raft-handle-${index}`,
-          { diameter: 0.38, thickness: 0.07, tessellation: 16 },
+          { diameter: 0.44, thickness: 0.09, tessellation: 16 },
           scene
         ),
         shadowGenerator
       );
       handle.position = new Vector3(
-        Math.cos(angle) * this.config.radius * 0.72,
-        0.39,
-        Math.sin(angle) * this.config.radius * 0.72
+        Math.cos(angle) * (this.config.radius + this.config.tubeThickness * 0.25),
+        0.44,
+        Math.sin(angle) * (this.config.radius + this.config.tubeThickness * 0.25)
       );
       handle.rotation.x = Math.PI / 2;
+      handle.rotation.y = -angle;
       handle.material = handleMaterial;
       handle.parent = this.root;
     }

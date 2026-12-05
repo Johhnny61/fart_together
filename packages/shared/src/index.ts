@@ -1,7 +1,14 @@
 /** Versioned protocol boundary shared by browser applications and the game server. */
 export const PROTOCOL_VERSION = 1;
 
-export type RoomPhase = 'WAITING' | 'COUNTDOWN' | 'PLAYING' | 'DEAD' | 'RESPAWNING' | 'FINISHED';
+export type RoomPhase =
+  | 'LOBBY'
+  | 'COUNTDOWN'
+  | 'RACING'
+  | 'DEAD'
+  | 'RESPAWNING'
+  | 'LEVEL_COMPLETE'
+  | 'CAMPAIGN_COMPLETE';
 export type PlayerColor = 'red' | 'blue' | 'green' | 'yellow';
 export type PlayerStatus = 'connected' | 'disconnected' | 'dead' | 'finished';
 
@@ -45,7 +52,9 @@ export const CLIENT_MESSAGE = {
   input: 'input',
   start: 'start',
   ready: 'ready',
-  selectLevel: 'select_level'
+  selectLevel: 'select_level',
+  nextLevel: 'next_level',
+  restartCampaign: 'restart_campaign'
 } as const;
 
 export const SERVER_EVENT = {
@@ -53,7 +62,9 @@ export const SERVER_EVENT = {
   checkpoint: 'race:checkpoint',
   died: 'race:died',
   respawned: 'race:respawned',
-  finished: 'race:finished'
+  finished: 'race:finished',
+  levelComplete: 'race:level_complete',
+  campaignComplete: 'race:campaign_complete'
 } as const;
 
 export interface GameStartedEvent {
@@ -87,7 +98,16 @@ export type ObstacleType =
   | 'pendulum'
   | 'booster'
   | 'water_slide'
-  | 'rock';
+  | 'rock'
+  | 'current_zone'
+  | 'bumper'
+  | 'whirlpool'
+  | 'wall_spikes'
+  | 'spiked_shell_mine'
+  | 'spinning_cross'
+  | 'pendulum_hammer'
+  | 'whirlpool_button_arena'
+  | 'timed_doors';
 
 export interface BaseObstacleConfig {
   id: string;
@@ -105,6 +125,7 @@ export interface SafeWallConfig extends BaseObstacleConfig {
   type: 'safe_wall';
   size: { width: number; height: number; depth: number };
   restitution?: number;
+  pitch?: number;
 }
 
 export interface MovingGatesConfig extends BaseObstacleConfig {
@@ -157,6 +178,82 @@ export interface RockConfig extends BaseObstacleConfig {
   height: number;
 }
 
+export interface CurrentZoneConfig extends BaseObstacleConfig {
+  type: 'current_zone';
+  size: { width: number; height: number; depth: number };
+  direction: { x: number; z: number };
+  force: number;
+}
+
+export interface BumperConfig extends BaseObstacleConfig {
+  type: 'bumper';
+  radius: number;
+  height: number;
+  bounceImpulse: number;
+}
+
+export interface WhirlpoolConfig extends BaseObstacleConfig {
+  type: 'whirlpool';
+  radius: number;
+  pullForce: number;
+  spinForce: number;
+}
+
+export interface WallSpikesConfig extends BaseObstacleConfig {
+  type: 'wall_spikes';
+  length: number;
+  height?: number;
+  depth?: number;
+}
+
+export interface SpikedShellMineConfig extends BaseObstacleConfig {
+  type: 'spiked_shell_mine';
+  radius: number;
+  driftAxis?: { x: number; z: number };
+  driftAmplitude?: number;
+  driftSpeed?: number;
+  phaseOffset?: number;
+}
+
+export interface SpinningCrossConfig extends BaseObstacleConfig {
+  type: 'spinning_cross';
+  armLength: number;
+  armThickness: number;
+  height: number;
+  angularSpeed: number;
+  lethal?: boolean;
+}
+
+export interface PendulumHammerConfig extends BaseObstacleConfig {
+  type: 'pendulum_hammer';
+  length: number;
+  hammerRadius: number;
+  hammerLength?: number;
+  maxAngleRad: number;
+  frequencyHz: number;
+  phaseOffset?: number;
+  lethal?: boolean;
+}
+
+export interface WhirlpoolButtonArenaConfig extends BaseObstacleConfig {
+  type: 'whirlpool_button_arena';
+  radius: number;
+  pullForce: number;
+  spinForce: number;
+  buttonRadius?: number;
+  targetDoorId: string;
+  openDurationSeconds?: number;
+}
+
+export interface TimedDoorsConfig extends BaseObstacleConfig {
+  type: 'timed_doors';
+  width: number;
+  height: number;
+  depth: number;
+  openGap: number;
+  openDurationSeconds?: number;
+}
+
 export type ObstacleConfig =
   | SpikeWallConfig
   | SafeWallConfig
@@ -165,7 +262,26 @@ export type ObstacleConfig =
   | PendulumConfig
   | BoosterConfig
   | WaterSlideConfig
-  | RockConfig;
+  | RockConfig
+  | CurrentZoneConfig
+  | BumperConfig
+  | WhirlpoolConfig
+  | WallSpikesConfig
+  | SpikedShellMineConfig
+  | SpinningCrossConfig
+  | PendulumHammerConfig
+  | WhirlpoolButtonArenaConfig
+  | TimedDoorsConfig;
+
+export type TrackEdgeType = 'walled' | 'open_drop';
+
+export interface TrackWaypoint {
+  x: number;
+  y?: number;
+  z: number;
+  width: number;
+  edgeType?: TrackEdgeType;
+}
 
 export interface CheckpointConfig {
   id: string;
@@ -185,12 +301,14 @@ export interface TrackBoundsConfig {
   maxX: number;
   minZ: number;
   maxZ: number;
+  minY?: number;
 }
 
 export interface TrackSegmentConfig {
   from: SharedVec3;
   to: SharedVec3;
   width: number;
+  edgeType?: TrackEdgeType;
 }
 
 export interface DifficultyConfig {

@@ -17,10 +17,18 @@ interface GameStoreState {
   sessionId: string;
   phase: RoomPhase;
   levelId: string;
+  currentLevelIndex: number;
+  totalLevels: number;
   checkpointIndex: number;
   countdownRemainingMs: number;
+  levelElapsedMs: number;
+  totalCampaignMs: number;
+  nextLevelCountdownMs: number;
   raftHealth: number;
   maxRaftHealth: number;
+  deathCount: number;
+  trackProgress: number;
+  gasEnergy: number;
   players: NetworkPlayerMeta[];
   lastEvent: string;
   errorMessage: string;
@@ -36,12 +44,20 @@ interface GameStoreState {
     sessionId: string;
     phase: RoomPhase;
     levelId: string;
+    currentLevelIndex: number;
+    totalLevels: number;
     checkpointIndex: number;
     countdownRemainingMs: number;
+    levelElapsedMs: number;
+    totalCampaignMs: number;
+    nextLevelCountdownMs: number;
     raftHealth: number;
     maxRaftHealth: number;
+    deathCount: number;
+    trackProgress: number;
     players: NetworkPlayerMeta[];
   }) => void;
+  setGasEnergy: (energy: number) => void;
   setLastEvent: (event: string) => void;
   setErrorMessage: (message: string) => void;
   setQuality: (quality: QualityLevel) => void;
@@ -57,12 +73,20 @@ export const useGameStore = create<GameStoreState>((set) => ({
   connectionStatus: 'disconnected',
   roomId: '',
   sessionId: '',
-  phase: 'WAITING',
-  levelId: 'training',
+  phase: 'LOBBY',
+  levelId: 'canyon-start',
+  currentLevelIndex: 0,
+  totalLevels: 5,
   checkpointIndex: 0,
   countdownRemainingMs: 0,
+  levelElapsedMs: 0,
+  totalCampaignMs: 0,
+  nextLevelCountdownMs: 0,
   raftHealth: 4,
   maxRaftHealth: 4,
+  deathCount: 0,
+  trackProgress: 0,
+  gasEnergy: 100,
   players: [],
   lastEvent: '',
   errorMessage: '',
@@ -85,14 +109,22 @@ export const useGameStore = create<GameStoreState>((set) => ({
       sessionId: snapshot.sessionId,
       phase: snapshot.phase,
       levelId: snapshot.levelId,
+      currentLevelIndex: snapshot.currentLevelIndex,
+      totalLevels: snapshot.totalLevels,
       checkpointIndex: snapshot.checkpointIndex,
       countdownRemainingMs: snapshot.countdownRemainingMs,
+      levelElapsedMs: snapshot.levelElapsedMs,
+      totalCampaignMs: snapshot.totalCampaignMs,
+      nextLevelCountdownMs: snapshot.nextLevelCountdownMs,
       raftHealth: snapshot.raftHealth,
       maxRaftHealth: snapshot.maxRaftHealth,
+      deathCount: snapshot.deathCount,
+      trackProgress: snapshot.trackProgress,
       players: snapshot.players,
-      screen: snapshot.phase === 'WAITING' ? 'lobby' : 'playing'
+      screen: snapshot.phase === 'LOBBY' ? 'lobby' : 'playing'
     }),
   setLastEvent: (lastEvent) => set({ lastEvent }),
+  setGasEnergy: (gasEnergy) => set({ gasEnergy }),
   setErrorMessage: (errorMessage) => set({ errorMessage }),
   setQuality: (quality) => set({ quality }),
   setAudioSettings: (audio) => set({ audio }),
@@ -102,9 +134,14 @@ export const useGameStore = create<GameStoreState>((set) => ({
       modal: 'none',
       roomId: '',
       sessionId: '',
-      phase: 'WAITING',
+      phase: 'LOBBY',
+      levelId: 'canyon-start',
+      currentLevelIndex: 0,
       checkpointIndex: 0,
       countdownRemainingMs: 0,
+      levelElapsedMs: 0,
+      totalCampaignMs: 0,
+      nextLevelCountdownMs: 0,
       players: [],
       lastEvent: ''
     })

@@ -242,7 +242,7 @@ export class CharacterVisual {
   }
 
   private createHippoPlaceholder(shadowGenerator: ShadowGenerator): void {
-    this.placeholderRoot.scaling.setAll(1.22);
+    this.placeholderRoot.scaling.setAll(1.52);
     const bodyMaterial = this.createMaterial(
       'body',
       CHARACTER_PALETTE[this.config.color],
@@ -260,10 +260,27 @@ export class CharacterVisual {
       ),
       shadowGenerator
     );
-    body.scaling = new Vector3(0.92, 1.08, 0.85);
-    body.position.y = 0.46;
+    body.scaling = new Vector3(0.92, 1.08, 0.88);
+    body.position.set(0, 0.44, -0.04);
+    body.rotation.x = 0.22;
     body.material = bodyMaterial;
     body.parent = this.placeholderRoot;
+
+    // Front paws reaching forward onto the red U-handle
+    [-0.2, 0.2].forEach((x, index) => {
+      const frontPaw = this.addShadowCaster(
+        MeshBuilder.CreateSphere(
+          `hippo-front-paw-${this.config.id}-${index}`,
+          { diameter: 0.22, segments: 10 },
+          this.scene
+        ),
+        shadowGenerator
+      );
+      frontPaw.position = new Vector3(x, 0.28, 0.38);
+      frontPaw.scaling = new Vector3(0.9, 0.7, 1.35);
+      frontPaw.material = bodyMaterial;
+      frontPaw.parent = this.placeholderRoot;
+    });
 
     const headGroup = new TransformNode(`hippo-head-group-${this.config.id}`, this.scene);
     headGroup.position = new Vector3(0, 0.96, 0.18);
@@ -416,10 +433,10 @@ export class CharacterVisual {
 
     const plate = MeshBuilder.CreatePlane(
       `nameplate-${this.config.id}`,
-      { width: 1.35, height: 0.34 },
+      { width: 1.05, height: 0.26 },
       this.scene
     );
-    plate.position.y = 1.72;
+    plate.position.y = 1.62;
     plate.billboardMode = Mesh.BILLBOARDMODE_ALL;
     plate.material = material;
     plate.parent = this.root;
@@ -427,17 +444,17 @@ export class CharacterVisual {
 
   private createGasEffect(): void {
     const material = new StandardMaterial(`gas-material-${this.config.id}`, this.scene);
-    material.diffuseColor = new Color3(0.65, 0.95, 0.78);
-    material.emissiveColor = new Color3(0.08, 0.42, 0.16);
-    material.alpha = 0.76;
+    material.diffuseColor = Color3.FromHexString('#4dff3a');
+    material.emissiveColor = Color3.FromHexString('#7dff1a');
+    material.alpha = 0.9;
 
-    for (let index = 0; index < 4; index += 1) {
+    for (let index = 0; index < 8; index += 1) {
       const puff = MeshBuilder.CreateSphere(
         `gas-puff-${this.config.id}-${index}`,
-        { diameter: 0.26, segments: 10 },
+        { diameter: 0.34, segments: 10 },
         this.scene
       );
-      puff.position = new Vector3(0, 0.39, -0.45);
+      puff.position = new Vector3(0, 0.39, -0.48);
       puff.material = material;
       puff.parent = this.root;
       puff.setEnabled(false);
@@ -460,8 +477,8 @@ export class CharacterVisual {
   private addShadowCaster(mesh: Mesh, shadows: ShadowGenerator): Mesh {
     shadows.addShadowCaster(mesh);
     mesh.renderOutline = true;
-    mesh.outlineWidth = 0.028;
-    mesh.outlineColor = Color3.Black();
+    mesh.outlineWidth = 0.032;
+    mesh.outlineColor = Color3.FromHexString('#142130');
     return mesh;
   }
 }

@@ -13,12 +13,12 @@ export interface CameraConfig {
 }
 
 export const DEFAULT_CAMERA_CONFIG: Readonly<CameraConfig> = {
-  heightAngle: 0.94,
-  minimumDistance: 12,
-  maximumDistance: 25,
+  heightAngle: 0.96,
+  minimumDistance: 15,
+  maximumDistance: 24,
   distancePerTrackWidth: 1.55,
-  lookAheadDistance: 5,
-  movementLookAheadMultiplier: 0.7,
+  lookAheadDistance: 12,
+  movementLookAheadMultiplier: 1.0,
   targetSmoothing: 4.8,
   rotationSmoothing: 3.6,
   distanceSmoothing: 3.2,

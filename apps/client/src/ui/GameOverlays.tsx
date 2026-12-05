@@ -11,9 +11,20 @@ export interface UiActions {
   onToggleReady: () => void;
   onSelectLevel: (levelId: string) => void;
   onStartRace: () => void;
+  onNextLevel: () => void;
+  onRestartCampaign: () => void;
   onLeaveRoom: () => void;
   onUpdateAudio: (partial: Partial<AudioVolumeSettings>) => void;
   onUpdateQuality: (quality: QualityLevel) => void;
+}
+
+function formatRaceTime(ms: number): string {
+  const totalCentis = Math.floor(Math.max(0, ms) / 10);
+  const centis = totalCentis % 100;
+  const totalSeconds = Math.floor(totalCentis / 100);
+  const seconds = totalSeconds % 60;
+  const minutes = Math.floor(totalSeconds / 60);
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(centis).padStart(2, '0')}`;
 }
 
 export function GameOverlays({ actions }: { actions: UiActions }) {
@@ -26,10 +37,18 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
     sessionId,
     phase,
     levelId,
+    currentLevelIndex,
+    totalLevels,
     checkpointIndex,
     countdownRemainingMs,
+    levelElapsedMs,
+    totalCampaignMs,
+    nextLevelCountdownMs,
     raftHealth,
     maxRaftHealth,
+    deathCount,
+    trackProgress,
+    gasEnergy,
     players,
     errorMessage,
     quality,
@@ -171,19 +190,76 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
 
       {screen === 'playing' && (
         <>
+          {/* Top-Left: Hippo Icon + Gas Energy Bar */}
+          <div className="hud-top-left" aria-label="Gas Energy">
+            <div className="hud-hippo-badge" title={`Net: ${connectionStatus}`}>
+              🦛
+            </div>
+            <div className="hud-energy-wrap">
+              <div className="hud-energy-track">
+                <div
+                  className="hud-energy-fill"
+                  style={{ width: `${Math.max(4, Math.min(100, gasEnergy))}%` }}
+                />
+              </div>
+              <span className="hud-energy-label">GAS {Math.round(gasEnergy)}%</span>
+            </div>
+          </div>
+
+          {/* Top-Center: Race Timer + Track Progress Bar */}
+          <div className="hud-top-center" aria-label="Race Progress">
+            <div className="hud-timer">{formatRaceTime(levelElapsedMs)}</div>
+            <div className="hud-progress-track">
+              <div
+                className="hud-progress-fill"
+                style={{ width: `${Math.max(0, Math.min(100, trackProgress * 100))}%` }}
+              />
+              {level.checkpoints.map((cp, idx) => {
+                const startX = level.startPosition.x;
+                const finishX = level.finishZone.position.x;
+                const pct = Math.max(
+                  5,
+                  Math.min(95, ((cp.position.x - startX) / Math.max(1, finishX - startX)) * 100)
+                );
+                return (
+                  <span
+                    key={cp.id}
+                    className={`hud-cp-mark ${idx < checkpointIndex ? 'hud-cp-mark--done' : ''}`}
+                    style={{ left: `${pct}%` }}
+                  />
+                );
+              })}
+              <span
+                className="hud-raft-icon"
+                style={{ left: `${Math.max(2, Math.min(98, trackProgress * 100))}%` }}
+              >
+                🛟
+              </span>
+            </div>
+          </div>
+
+          {/* Top-Right: Wipes / Deaths Counter + Hull + Pause */}
           <div className="hud-top-right">
+            <span className="hud-pill hud-wipe-pill" title="Team Wipes">
+              🦛 {deathCount}
+            </span>
             <span className="hud-pill">
               Hull {raftHealth}/{maxRaftHealth}
             </span>
-            <span className="hud-pill">
-              CP {checkpointIndex}/{level.checkpoints.length}
-            </span>
-            <span className="hud-pill">{level.name}</span>
-            <span className="hud-pill">{connectionStatus}</span>
             <button type="button" className="hud-btn" onClick={() => setModal('pause')}>
               Pause
             </button>
           </div>
+
+          {/* Bottom-Left: ESC / Выход */}
+          <button
+            type="button"
+            className="hud-exit-btn"
+            onClick={actions.onLeaveRoom}
+          >
+            ESC / Выход
+          </button>
+
           <ul className="hud-players" aria-label="Players">
             {players.map((p) => (
               <li key={p.id} className="hud-player-chip">
@@ -210,16 +286,46 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
         </div>
       )}
 
-      {screen === 'playing' && phase === 'FINISHED' && (
-        <section className="overlay-backdrop" aria-label="Victory Screen">
+      {screen === 'playing' && phase === 'LEVEL_COMPLETE' && (
+        <section className="overlay-backdrop" aria-label="Level Complete Screen">
           <div className="panel-card">
-            <span className="panel-eyebrow">RACE COMPLETE</span>
-            <h2>Team Victory!</h2>
+            <span className="panel-eyebrow">
+              LEVEL {currentLevelIndex + 1} / {totalLevels} COMPLETE
+            </span>
+            <h2>{level.name} Cleared!</h2>
             <p className="panel-muted">
-              Level: {level.name} · Players: {players.length}
+              Level Time: <strong>{(levelElapsedMs / 1000).toFixed(1)}s</strong> · Campaign Total:{' '}
+              <strong>{(totalCampaignMs / 1000).toFixed(1)}s</strong>
+            </p>
+            <p className="panel-muted">
+              Next level starts in <strong>{Math.ceil(nextLevelCountdownMs / 1000)}s</strong>
             </p>
             <div className="button-row">
-              <button type="button" className="btn-primary" onClick={actions.onLeaveRoom}>
+              <button type="button" className="btn-primary" onClick={actions.onNextLevel}>
+                Next Level Now
+              </button>
+              <button type="button" className="btn-ghost" onClick={actions.onLeaveRoom}>
+                Leave
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {screen === 'playing' && phase === 'CAMPAIGN_COMPLETE' && (
+        <section className="overlay-backdrop" aria-label="Campaign Complete Screen">
+          <div className="panel-card">
+            <span className="panel-eyebrow">CAMPAIGN COMPLETE</span>
+            <h2>All {totalLevels} Levels Cleared!</h2>
+            <p className="panel-muted">
+              Total Team Time: <strong>{(totalCampaignMs / 1000).toFixed(1)}s</strong> · Players:{' '}
+              {players.length}
+            </p>
+            <div className="button-row">
+              <button type="button" className="btn-primary" onClick={actions.onRestartCampaign}>
+                Restart from Level 1
+              </button>
+              <button type="button" className="btn-ghost" onClick={actions.onLeaveRoom}>
                 Back to Menu
               </button>
             </div>
