@@ -10,7 +10,7 @@ import {
   type Scene,
   type ShadowGenerator
 } from '@babylonjs/core';
-import type { LevelConfig, TrackSegmentConfig } from '@fart-together/shared';
+import type { CanyonMesaConfig, LevelConfig, TrackSegmentConfig } from '@fart-together/shared';
 
 interface CrossSection {
   left: Vector3;
@@ -161,6 +161,11 @@ export class LevelVisuals {
 
     // Light non-blocking start flags on the left & right edges
     this.buildStartFlags(level, scene, shadows);
+
+    // Canyon mesas along the track (strictly outside water channel, matched with server Rapier colliders)
+    (level.mesas ?? []).forEach((mesa, index) => {
+      this.buildCanyonMesa(mesa, index, scene, shadows);
+    });
 
     // Checkpoints: 3 arches with flags that turn green when passed
     level.checkpoints.forEach((cp, index) => {
@@ -335,6 +340,115 @@ export class LevelVisuals {
         mat.emissiveColor = new Color3(pulse, 0.05, 0.06);
       }
     });
+  }
+
+  private buildCanyonMesa(
+    mesa: CanyonMesaConfig,
+    index: number,
+    scene: Scene,
+    shadows: ShadowGenerator
+  ): void {
+    const position = new Vector3(mesa.position.x, mesa.position.y, mesa.position.z);
+    const radius = mesa.radius;
+    const mesaHeight = mesa.height;
+
+    const makeMat = (name: string, diffuseHex: string, emissiveHex: string): StandardMaterial => {
+      const mat = new StandardMaterial(name, scene);
+      mat.diffuseColor = Color3.FromHexString(diffuseHex);
+      mat.emissiveColor = Color3.FromHexString(emissiveHex).scale(0.3);
+      return mat;
+    };
+
+    const base = MeshBuilder.CreateCylinder(
+      `${mesa.id}-base`,
+      { diameterTop: radius * 1.48, diameterBottom: radius * 2.08, height: mesaHeight, tessellation: 18 },
+      scene
+    );
+    base.parent = this.root;
+    base.position = position.add(new Vector3(0, mesaHeight * 0.5, 0));
+    const mesaMat = makeMat(
+      `${mesa.id}-mat`,
+      index % 2 === 0 ? '#e57a44' : '#d86234',
+      '#7a2f15'
+    );
+    mesaMat.emissiveColor = new Color3(0.22, 0.08, 0.02);
+    base.material = mesaMat;
+    this.finalizeTrackMesh(base);
+    shadows.addShadowCaster(base);
+    base.receiveShadows = true;
+
+    const grass = MeshBuilder.CreateCylinder(
+      `${mesa.id}-grass`,
+      { diameterTop: radius * 1.44, diameterBottom: radius * 1.49, height: 1.0, tessellation: 18 },
+      scene
+    );
+    grass.parent = this.root;
+    grass.position = position.add(new Vector3(0, mesaHeight + 0.45, 0));
+    const grassMat = makeMat(`${mesa.id}-grass-mat`, '#74d458', '#2a6b31');
+    grassMat.emissiveColor = new Color3(0.08, 0.2, 0.05);
+    grass.material = grassMat;
+    this.finalizeTrackMesh(grass);
+    shadows.addShadowCaster(grass);
+
+    const bushMat = makeMat(`${mesa.id}-bush-mat`, '#4ebc5e', '#1c5c30');
+    const rockMat = makeMat(`${mesa.id}-rock-mat`, '#b89f8d', '#4f4035');
+    for (let i = 0; i < 3; i += 1) {
+      const a = (i / 3) * Math.PI * 2 + index * 0.6;
+      const r = radius * 0.48;
+      const bush = MeshBuilder.CreateSphere(`${mesa.id}-bush-${i}`, { diameter: 1.8, segments: 10 }, scene);
+      bush.parent = this.root;
+      bush.position = position.add(new Vector3(Math.cos(a) * r, mesaHeight + 1.2, Math.sin(a) * r));
+      bush.scaling = new Vector3(1.2, 0.8, 1.1);
+      bush.material = bushMat;
+      shadows.addShadowCaster(bush);
+
+      const rock = MeshBuilder.CreateSphere(`${mesa.id}-boulder-${i}`, { diameter: 1.3, segments: 8 }, scene);
+      rock.parent = this.root;
+      rock.position = position.add(
+        new Vector3(Math.cos(a + 0.9) * r * 0.8, mesaHeight + 1.05, Math.sin(a + 0.9) * r * 0.8)
+      );
+      rock.scaling = new Vector3(1.15, 0.65, 0.95);
+      rock.material = rockMat;
+      shadows.addShadowCaster(rock);
+    }
+
+    const trunkMat = makeMat(`${mesa.id}-trunk-mat`, '#b86d3f', '#66342f');
+    const leafMat = makeMat(`${mesa.id}-leaf-mat`, '#3dba65', '#14634a');
+    const count = index % 2 === 0 ? 3 : 2;
+    for (let treeIndex = 0; treeIndex < count; treeIndex += 1) {
+      const angle = (treeIndex / count) * Math.PI * 2 + index;
+      const scale = 1.2 + (treeIndex % 2) * 0.25;
+      const palmPos = position.add(
+        new Vector3(Math.cos(angle) * radius * 0.35, mesaHeight + 0.9, Math.sin(angle) * radius * 0.35)
+      );
+      const trunk = MeshBuilder.CreateCylinder(
+        `${mesa.id}-palm-trunk-${treeIndex}`,
+        { diameterTop: 0.26 * scale, diameterBottom: 0.42 * scale, height: 3.2 * scale, tessellation: 10 },
+        scene
+      );
+      trunk.parent = this.root;
+      trunk.position = palmPos.add(new Vector3(0, 1.6 * scale, 0));
+      trunk.rotation.z = -0.12;
+      trunk.material = trunkMat;
+      shadows.addShadowCaster(trunk);
+
+      for (let leafIndex = 0; leafIndex < 6; leafIndex += 1) {
+        const leaf = MeshBuilder.CreateSphere(
+          `${mesa.id}-palm-${treeIndex}-leaf-${leafIndex}`,
+          { diameter: 1.42 * scale, segments: 10 },
+          scene
+        );
+        const leafAngle = (leafIndex / 6) * Math.PI * 2;
+        leaf.parent = this.root;
+        leaf.position = palmPos.add(
+          new Vector3(Math.cos(leafAngle) * 0.75 * scale, 3.15 * scale, Math.sin(leafAngle) * 0.75 * scale)
+        );
+        leaf.scaling = new Vector3(1.3, 0.36, 0.65);
+        leaf.rotation.y = -leafAngle;
+        leaf.material = leafMat;
+        shadows.addShadowCaster(leaf);
+      }
+    }
   }
 
   private finalizeTrackMesh(mesh: Mesh): void {

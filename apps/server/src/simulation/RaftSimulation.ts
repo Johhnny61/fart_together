@@ -2,6 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { GAME_CONFIG } from '@fart-together/game-config';
 import {
   radialGasReaction,
+  type CanyonMesaConfig,
   type ObstacleConfig,
   type PlayerInputCommand,
   type TrackSegmentConfig
@@ -43,6 +44,8 @@ export class RaftSimulation {
   private trackSegments: readonly TrackSegmentConfig[];
   private elapsedSeconds = 0;
   private superBoostRemaining = 0;
+  private jumpLaunchCooldown = 0;
+  private airborneRemaining = 0;
   private readonly prevGasByPlayer = new Map<string, boolean>();
   private readonly tapHistoryByPlayer = new Map<string, number[]>();
   private disposed = false;
@@ -50,7 +53,8 @@ export class RaftSimulation {
   constructor(
     obstacleConfigs: readonly ObstacleConfig[] = GAME_CONFIG.race.obstacles,
     startPosition: { x: number; y: number; z: number } = { x: 0, y: 0.78, z: 0 },
-    trackSegments: readonly TrackSegmentConfig[] = []
+    trackSegments: readonly TrackSegmentConfig[] = [],
+    mesas: readonly CanyonMesaConfig[] = []
   ) {
     this.world = new RAPIER.World({ x: 0, y: -14, z: 0 });
     this.world.timestep = GAME_CONFIG.simulation.fixedTimeStepSeconds;
@@ -71,6 +75,7 @@ export class RaftSimulation {
     );
     this.trackSegments = trackSegments;
     this.buildTrackFloors(trackSegments);
+    this.buildMesaColliders(mesas);
     this.obstacles = this.buildObstacles(obstacleConfigs);
   }
 
@@ -92,6 +97,13 @@ export class RaftSimulation {
     const dt = GAME_CONFIG.simulation.fixedTimeStepSeconds;
     this.elapsedSeconds += dt;
     this.superBoostRemaining = Math.max(0, this.superBoostRemaining - dt);
+    this.jumpLaunchCooldown = Math.max(0, this.jumpLaunchCooldown - dt);
+    if (this.airborneRemaining > 0) {
+      this.airborneRemaining = Math.max(0, this.airborneRemaining - dt);
+      if (this.airborneRemaining === 0) {
+        this.body.setLinearDamping(GAME_CONFIG.raft.linearDamping);
+      }
+    }
 
     const playerList = Array.from(players);
     let activeGasCount = 0;
@@ -150,6 +162,7 @@ export class RaftSimulation {
     this.applyWallRepulsion(dt);
 
     this.world.step();
+    this.applyJumpRampLaunch();
     this.limitHorizontalVelocity(this.body.linvel(), GAME_CONFIG.raft.maxLinearSpeed, (velocity) =>
       this.body.setLinvel(velocity, true)
     );
@@ -172,7 +185,8 @@ export class RaftSimulation {
   reloadObstacles(
     obstacleConfigs: readonly ObstacleConfig[],
     startPosition: { x: number; y: number; z: number },
-    trackSegments: readonly TrackSegmentConfig[] = this.trackSegments
+    trackSegments: readonly TrackSegmentConfig[] = this.trackSegments,
+    mesas: readonly CanyonMesaConfig[] = []
   ): void {
     if (this.disposed) return;
     for (const obstacle of this.obstacles) {
@@ -181,7 +195,11 @@ export class RaftSimulation {
     this.clearTrackFloors();
     this.trackSegments = trackSegments;
     this.buildTrackFloors(trackSegments);
+    this.buildMesaColliders(mesas);
     this.elapsedSeconds = 0;
+    this.jumpLaunchCooldown = 0;
+    this.airborneRemaining = 0;
+    this.body.setLinearDamping(GAME_CONFIG.raft.linearDamping);
     this.reset(startPosition);
     this.obstacles = this.buildObstacles(obstacleConfigs);
   }
@@ -305,6 +323,25 @@ export class RaftSimulation {
     }
   }
 
+  private buildMesaColliders(mesas: readonly CanyonMesaConfig[]): void {
+    for (const mesa of mesas) {
+      const mesaBody = this.world.createRigidBody(
+        RAPIER.RigidBodyDesc.fixed().setTranslation(
+          mesa.position.x,
+          mesa.position.y + mesa.height * 0.5,
+          mesa.position.z
+        )
+      );
+      this.world.createCollider(
+        RAPIER.ColliderDesc.cylinder(mesa.height * 0.5, mesa.radius * 0.92)
+          .setFriction(0.0)
+          .setRestitution(0.5),
+        mesaBody
+      );
+      this.floorBodies.push(mesaBody);
+    }
+  }
+
   private clearTrackFloors(): void {
     for (const body of this.floorBodies) {
       this.world.removeRigidBody(body);
@@ -312,10 +349,44 @@ export class RaftSimulation {
     this.floorBodies = [];
   }
 
+  private applyJumpRampLaunch(): void {
+    if (this.jumpLaunchCooldown > 0 || this.trackSegments.length < 2) return;
+    const pos = this.body.translation();
+    const vel = this.body.linvel();
+    for (let i = 0; i < this.trackSegments.length - 1; i += 1) {
+      const seg = this.trackSegments[i]!;
+      const next = this.trackSegments[i + 1]!;
+      if (seg.edgeType === 'jump_gap' || next.edgeType !== 'jump_gap') continue;
+      const dx = seg.to.x - seg.from.x;
+      const dz = seg.to.z - seg.from.z;
+      const horizSq = dx * dx + dz * dz;
+      if (horizSq < 0.01) continue;
+      const t = ((pos.x - seg.from.x) * dx + (pos.z - seg.from.z) * dz) / horizSq;
+      if (t < 0.78 || t > 1.12) continue;
+      const clampedT = Math.min(1, t);
+      const projX = seg.from.x + dx * clampedT;
+      const projZ = seg.from.z + dz * clampedT;
+      const lateralDist = Math.hypot(pos.x - projX, pos.z - projZ);
+      if (lateralDist > seg.width * 0.55 || Math.abs(pos.y - seg.to.y) > 2.2) continue;
+
+      const horizLen = Math.sqrt(horizSq);
+      const vFwd = (vel.x * dx + vel.z * dz) / horizLen;
+      if (vFwd >= 9.0) {
+        const launchVy = Math.max(vel.y, Math.min(10.0, vFwd * 0.42));
+        this.body.setLinvel({ x: vel.x, y: launchVy, z: vel.z }, true);
+        this.body.setLinearDamping(0.15);
+        this.airborneRemaining = 0.85;
+        this.jumpLaunchCooldown = 0.9;
+      }
+      break;
+    }
+  }
+
   private applyAqueductFlow(dt: number): void {
     if (this.trackSegments.length === 0) return;
     const pos = this.body.translation();
-    for (const seg of this.trackSegments) {
+    for (let i = 0; i < this.trackSegments.length; i += 1) {
+      const seg = this.trackSegments[i]!;
       const dx = seg.to.x - seg.from.x;
       const dy = seg.to.y - seg.from.y;
       const dz = seg.to.z - seg.from.z;
@@ -330,10 +401,18 @@ export class RaftSimulation {
       if (lateralDist <= seg.width * 0.55) {
         const horizLen = Math.sqrt(horizSq);
         const slope = dy / horizLen;
-        // 1.8x faster base current + slope gravity (accelerates downhills, pulls back uphills)
-        const baseCurrent = 14.5;
-        const slopeGravity = slope < 0 ? Math.abs(slope) * 125 : -slope * 155;
-        const netFlow = baseCurrent + slopeGravity;
+        let isPreGapRamp = false;
+        for (let k = 1; k <= 5 && i + k < this.trackSegments.length; k += 1) {
+          if (this.trackSegments[i + k]!.edgeType === 'jump_gap') {
+            isPreGapRamp = true;
+            break;
+          }
+        }
+        // +38% faster base current + slope gravity (no backward drag on pre-jump upward ramps)
+        const baseCurrent = 20.0;
+        const slopeGravity =
+          isPreGapRamp && slope > 0 ? 0 : slope < 0 ? Math.abs(slope) * 170 : -slope * 185;
+        const netFlow = (baseCurrent + slopeGravity) * 2.2;
         this.body.applyImpulse(
           { x: (dx / horizLen) * netFlow * dt, y: 0, z: (dz / horizLen) * netFlow * dt },
           true

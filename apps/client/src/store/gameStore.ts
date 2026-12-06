@@ -54,6 +54,7 @@ interface GameStoreState {
   deathCount: number;
   trackProgress: number;
   gasEnergy: number;
+  pingMs: number | null;
   players: NetworkPlayerMeta[];
   lastEvent: string;
   errorMessage: string;
@@ -85,6 +86,7 @@ interface GameStoreState {
     players: NetworkPlayerMeta[];
   }) => void;
   setGasEnergy: (energy: number) => void;
+  setPingMs: (pingMs: number | null) => void;
   setLastEvent: (event: string) => void;
   setErrorMessage: (message: string) => void;
   setQuality: (quality: QualityLevel) => void;
@@ -116,6 +118,7 @@ export const useGameStore = create<GameStoreState>((set) => ({
   deathCount: 0,
   trackProgress: 0,
   gasEnergy: 100,
+  pingMs: null,
   players: [],
   lastEvent: '',
   errorMessage: '',
@@ -179,6 +182,7 @@ export const useGameStore = create<GameStoreState>((set) => ({
     }),
   setLastEvent: (lastEvent) => set({ lastEvent }),
   setGasEnergy: (gasEnergy) => set({ gasEnergy }),
+  setPingMs: (pingMs) => set({ pingMs }),
   setErrorMessage: (errorMessage) => set({ errorMessage }),
   setQuality: (quality) => set({ quality }),
   setAudioSettings: (audio) => set({ audio }),
@@ -196,6 +200,7 @@ export const useGameStore = create<GameStoreState>((set) => ({
       levelElapsedMs: 0,
       totalCampaignMs: 0,
       nextLevelCountdownMs: 0,
+      pingMs: null,
       players: [],
       lastEvent: ''
     })

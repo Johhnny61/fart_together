@@ -25,7 +25,11 @@ const RECONNECT_GRACE_SECONDS = 15;
 const COUNTDOWN_DURATION_MS = 3000;
 const LEVEL_COMPLETE_DELAY_MS = 5000;
 
-interface ServerPlayer { state: PlayerState; input: PlayerInputCommand; }
+interface ServerPlayer { state: PlayerState; orbitAngle: number; input: PlayerInputCommand; }
+
+function round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
 
 export class GameRoom extends Room<{ state: GameState }> {
   override maxClients = GAME_CONFIG.room.maxPlayers;
@@ -54,11 +58,18 @@ export class GameRoom extends Room<{ state: GameState }> {
     this.simulation = new RaftSimulation(
       this.levelManager.getScaledObstacles(),
       level.startPosition,
-      level.trackGeometry.segments
+      level.trackGeometry.segments,
+      level.mesas
     );
     this.syncObstaclesToState();
-    setVec3(this.state.raft.position, level.startPosition.x, level.startPosition.y, level.startPosition.z);
+    setVec3(
+      this.state.raft.position,
+      round2(level.startPosition.x),
+      round2(level.startPosition.y),
+      round2(level.startPosition.z)
+    );
 
+    this.setPatchRate(33);
     this.setSimulationInterval((deltaTime) => this.simulate(deltaTime), 1000 / GAME_CONFIG.simulation.tickRateHz);
     this.onMessage(CLIENT_MESSAGE.input, (client, command: unknown) => this.setInput(client, command));
     this.onMessage(CLIENT_MESSAGE.start, (_client, command: unknown) => this.startGame(command as StartGameCommand));
@@ -67,6 +78,9 @@ export class GameRoom extends Room<{ state: GameState }> {
     this.onMessage(CLIENT_MESSAGE.selectHat, (client, command: unknown) => this.selectHat(client, command));
     this.onMessage(CLIENT_MESSAGE.nextLevel, () => this.advanceToNextLevel(true));
     this.onMessage(CLIENT_MESSAGE.restartCampaign, () => this.restartCampaign());
+    this.onMessage(CLIENT_MESSAGE.ping, (client, payload: unknown) => {
+      client.send(SERVER_EVENT.pong, payload);
+    });
   }
 
   override onJoin(client: Client, options: JoinGameOptions = {}): void {
@@ -76,12 +90,13 @@ export class GameRoom extends Room<{ state: GameState }> {
     player.color = this.assignColor();
     player.hat = VALID_HATS.includes(options.hat as HippoHat) ? (options.hat as HippoHat) : 'none';
     player.slotIndex = this.assignSlotIndex();
-    player.orbitAngle = characterOrbitAngle(player.slotIndex, GAME_CONFIG.room.maxPlayers);
+    const orbitAngle = characterOrbitAngle(player.slotIndex, GAME_CONFIG.room.maxPlayers);
+    player.orbitAngle = round2(orbitAngle);
     player.status = 'connected';
     player.ready = false;
     player.checkpointIndex = 0;
     player.respawnAtTick = 0;
-    this.serverPlayers.set(client.sessionId, { state: player, input: { move: 0, gas: false, sequence: 0 } });
+    this.serverPlayers.set(client.sessionId, { state: player, orbitAngle, input: { move: 0, gas: false, sequence: 0 } });
     this.state.players.set(client.sessionId, player);
   }
 
@@ -182,7 +197,8 @@ export class GameRoom extends Room<{ state: GameState }> {
     this.simulation?.reloadObstacles(
       this.levelManager.getScaledObstacles(),
       level.startPosition,
-      level.trackGeometry.segments
+      level.trackGeometry.segments,
+      level.mesas
     );
     this.syncObstaclesToState();
     this.syncRaftFromSim();
@@ -193,7 +209,8 @@ export class GameRoom extends Room<{ state: GameState }> {
       }
       player.state.gasActive = false;
       player.state.checkpointIndex = 0;
-      player.state.orbitAngle = characterOrbitAngle(player.state.slotIndex, GAME_CONFIG.room.maxPlayers);
+      player.orbitAngle = characterOrbitAngle(player.state.slotIndex, GAME_CONFIG.room.maxPlayers);
+      player.state.orbitAngle = round2(player.orbitAngle);
       player.input = { move: 0, gas: false, sequence: player.input.sequence };
     }
   }
@@ -285,15 +302,16 @@ export class GameRoom extends Room<{ state: GameState }> {
     for (const player of this.serverPlayers.values()) {
       if (player.state.status !== 'connected') continue;
       if (player.input.move !== 0) {
-        player.state.orbitAngle +=
+        player.orbitAngle +=
           player.input.move * GAME_CONFIG.character.orbitSpeedRadiansPerSecond * GAME_CONFIG.simulation.fixedTimeStepSeconds;
+        player.state.orbitAngle = round2(player.orbitAngle);
       }
     }
 
     const stepResult = this.simulation.step(
       [...this.serverPlayers.values()]
         .filter((player) => player.state.status === 'connected')
-        .map((player) => ({ id: player.state.id, orbitAngle: player.state.orbitAngle, input: player.input }))
+        .map((player) => ({ id: player.state.id, orbitAngle: player.orbitAngle, input: player.input }))
     );
 
     this.syncObstaclesPositionsFromSim();
@@ -344,7 +362,7 @@ export class GameRoom extends Room<{ state: GameState }> {
 
     const currentAngles = new Map<string, number>();
     for (const [id, player] of this.serverPlayers) {
-      currentAngles.set(id, player.state.orbitAngle);
+      currentAngles.set(id, player.orbitAngle);
     }
 
     const cpResult = this.checkpointManager?.checkAdvance(raftPosition, currentAngles);
@@ -422,11 +440,11 @@ export class GameRoom extends Room<{ state: GameState }> {
       player.state.gasActive = false;
       player.input = { move: 0, gas: false, sequence: player.input.sequence };
       const savedAngle = saved?.playerAngles.get(player.state.id);
-      if (savedAngle !== undefined) {
-        player.state.orbitAngle = savedAngle;
-      } else {
-        player.state.orbitAngle = characterOrbitAngle(player.state.slotIndex, GAME_CONFIG.room.maxPlayers);
-      }
+      player.orbitAngle =
+        savedAngle !== undefined
+          ? savedAngle
+          : characterOrbitAngle(player.state.slotIndex, GAME_CONFIG.room.maxPlayers);
+      player.state.orbitAngle = round2(player.orbitAngle);
       this.broadcast(SERVER_EVENT.respawned, { playerId: player.state.id });
     }
   }
@@ -439,13 +457,13 @@ export class GameRoom extends Room<{ state: GameState }> {
       obstacle.id = simObstacle.id;
       obstacle.type = simObstacle.type;
       obstacle.active = simObstacle.state.active;
-      obstacle.rotationY = simObstacle.state.rotationY;
-      obstacle.openProgress = simObstacle.state.openProgress;
+      obstacle.rotationY = round2(simObstacle.state.rotationY);
+      obstacle.openProgress = round2(simObstacle.state.openProgress);
       setVec3(
         obstacle.position,
-        simObstacle.state.position.x,
-        simObstacle.state.position.y,
-        simObstacle.state.position.z
+        round2(simObstacle.state.position.x),
+        round2(simObstacle.state.position.y),
+        round2(simObstacle.state.position.z)
       );
       this.state.obstacles.set(simObstacle.id, obstacle);
     }
@@ -458,12 +476,12 @@ export class GameRoom extends Room<{ state: GameState }> {
       if (!obstacleState) continue;
       setVec3(
         obstacleState.position,
-        simObstacle.state.position.x,
-        simObstacle.state.position.y,
-        simObstacle.state.position.z
+        round2(simObstacle.state.position.x),
+        round2(simObstacle.state.position.y),
+        round2(simObstacle.state.position.z)
       );
-      obstacleState.rotationY = simObstacle.state.rotationY;
-      obstacleState.openProgress = simObstacle.state.openProgress;
+      obstacleState.rotationY = round2(simObstacle.state.rotationY);
+      obstacleState.openProgress = round2(simObstacle.state.openProgress);
       obstacleState.active = simObstacle.state.active;
     }
   }
@@ -474,13 +492,15 @@ export class GameRoom extends Room<{ state: GameState }> {
     const rotation = this.simulation.body.rotation();
     const velocity = this.simulation.body.linvel();
     const angularVelocity = this.simulation.body.angvel();
-    setVec3(this.state.raft.position, position.x, position.y, position.z);
-    setVec3(this.state.raft.linearVelocity, velocity.x, velocity.y, velocity.z);
-    this.state.raft.rotationY = Math.atan2(
-      2 * (rotation.w * rotation.y + rotation.x * rotation.z),
-      1 - 2 * (rotation.y * rotation.y + rotation.z * rotation.z)
+    setVec3(this.state.raft.position, round2(position.x), round2(position.y), round2(position.z));
+    setVec3(this.state.raft.linearVelocity, round2(velocity.x), round2(velocity.y), round2(velocity.z));
+    this.state.raft.rotationY = round2(
+      Math.atan2(
+        2 * (rotation.w * rotation.y + rotation.x * rotation.z),
+        1 - 2 * (rotation.y * rotation.y + rotation.z * rotation.z)
+      )
     );
-    this.state.raft.angularVelocityY = angularVelocity.y;
+    this.state.raft.angularVelocityY = round2(angularVelocity.y);
   }
 
   private assignColor(): PlayerColor {

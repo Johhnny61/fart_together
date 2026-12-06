@@ -197,4 +197,53 @@ describe('Campaign Level, Checkpoint, FinishZone, and Rapier lifecycle', () => {
     expect(sawSuperBoost).toBe(true);
     boostSim.dispose();
   });
+
+  it('launches across jump_gap with booster speed, drops without boost, and keeps mesas clear of track with Rapier colliders', () => {
+    const level1 = new LevelManager('canyon-start').level;
+    const boosters = level1.obstacles.filter((o) => o.type === 'booster');
+    expect(boosters.length).toBeGreaterThanOrEqual(1);
+
+    // 1. With booster before jump_gap -> raft launches upward and lands on the far side (x >= 194)
+    const fastSim = new RaftSimulation(boosters, { x: 168, y: 8.4, z: 12 }, level1.trackGeometry.segments, level1.mesas);
+    let maxVy = 0;
+    let landedFarSide = false;
+    for (let i = 0; i < 180; i += 1) {
+      fastSim.step([]);
+      maxVy = Math.max(maxVy, fastSim.body.linvel().y);
+      const pos = fastSim.body.translation();
+      if (pos.x >= 194 && pos.x <= 228 && pos.y >= 5.5) {
+        landedFarSide = true;
+        break;
+      }
+    }
+    const endPos = fastSim.body.translation();
+    expect(maxVy).toBeGreaterThan(2.5);
+    expect(landedFarSide, `landedFarSide=false at (${endPos.x.toFixed(2)}, ${endPos.y.toFixed(2)}, ${endPos.z.toFixed(2)})`).toBe(true);
+    fastSim.dispose();
+
+    // 2. Without booster (slow crawl onto lip) -> raft falls into the jump_gap
+    const slowSim = new RaftSimulation([], { x: 185.5, y: 11.5, z: 12 }, level1.trackGeometry.segments, level1.mesas);
+    slowSim.body.setLinvel({ x: 3.5, y: 0, z: 0 }, true);
+    for (let i = 0; i < 100; i += 1) {
+      slowSim.step([]);
+    }
+    expect(slowSim.body.translation().y).toBeLessThan(6.0);
+    slowSim.dispose();
+
+    // 3. All mesas across all 5 levels maintain > trackWidth*0.5 + rockRadius + 6 clearance
+    for (const level of LEVELS) {
+      expect((level.mesas ?? []).length).toBeGreaterThan(0);
+      for (const mesa of level.mesas ?? []) {
+        const rockRadius = mesa.radius * 1.04;
+        for (const seg of level.trackGeometry.segments) {
+          const dx = seg.to.x - seg.from.x;
+          const dz = seg.to.z - seg.from.z;
+          const lenSq = dx * dx + dz * dz || 1;
+          const t = Math.max(0, Math.min(1, ((mesa.position.x - seg.from.x) * dx + (mesa.position.z - seg.from.z) * dz) / lenSq));
+          const dist = Math.hypot(mesa.position.x - (seg.from.x + dx * t), mesa.position.z - (seg.from.z + dz * t));
+          expect(dist).toBeGreaterThan(seg.width * 0.5 + rockRadius + 6);
+        }
+      }
+    }
+  });
 });

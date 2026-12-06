@@ -16,10 +16,10 @@ export const GAME_CONFIG = {
     radius: 1.5,
     height: 0.34,
     mass: 18,
-    linearDamping: 2.0,
+    linearDamping: 1.35,
     angularDamping: 3.5,
-    maxLinearSpeed: 18.5,
-    maxAngularSpeed: 3.8,
+    maxLinearSpeed: 25.5,
+    maxAngularSpeed: 4.6,
     restitution: 0.75,
     friction: 0.0,
     maxHealth: 4,
@@ -27,10 +27,10 @@ export const GAME_CONFIG = {
   },
   character: {
     seatRadius: 1.68,
-    orbitSpeedRadiansPerSecond: 2.95
+    orbitSpeedRadiansPerSecond: 4.4
   },
   gas: {
-    impulsePerSecond: 235,
+    impulsePerSecond: 290,
     drainPerSecond: 40,
     regenPerSecond: 56,
     superBoostMultiplier: 1.65,

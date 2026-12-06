@@ -416,8 +416,9 @@ export class BoosterObstacle implements ServerObstacle {
       const len = Math.hypot(this.config.direction.x, this.config.direction.z) || 1;
       const nx = this.config.direction.x / len;
       const nz = this.config.direction.z / len;
+      const boostImpulse = this.config.impulse * 2.5 * dt;
       raftBody.applyImpulse(
-        { x: nx * this.config.impulse * dt, y: 0, z: nz * this.config.impulse * dt },
+        { x: nx * boostImpulse, y: 0, z: nz * boostImpulse },
         true
       );
     }

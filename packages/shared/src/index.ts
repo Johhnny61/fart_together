@@ -58,7 +58,8 @@ export const CLIENT_MESSAGE = {
   selectLevel: 'select_level',
   selectHat: 'select_hat',
   nextLevel: 'next_level',
-  restartCampaign: 'restart_campaign'
+  restartCampaign: 'restart_campaign',
+  ping: 'ping'
 } as const;
 
 export const SERVER_EVENT = {
@@ -68,8 +69,13 @@ export const SERVER_EVENT = {
   respawned: 'race:respawned',
   finished: 'race:finished',
   levelComplete: 'race:level_complete',
-  campaignComplete: 'race:campaign_complete'
+  campaignComplete: 'race:campaign_complete',
+  pong: 'pong'
 } as const;
+
+export interface PingPongPayload {
+  sentAt: number;
+}
 
 export interface GameStartedEvent {
   startedAtTick: number;
@@ -350,6 +356,13 @@ export interface MedalTimesConfig {
   bronze: number;
 }
 
+export interface CanyonMesaConfig {
+  id: string;
+  position: SharedVec3;
+  radius: number;
+  height: number;
+}
+
 export interface LevelConfig {
   id: string;
   name: string;
@@ -362,6 +375,7 @@ export interface LevelConfig {
   checkpoints: readonly CheckpointConfig[];
   finishZone: FinishZoneConfig;
   obstacles: readonly ObstacleConfig[];
+  mesas?: readonly CanyonMesaConfig[];
   difficulty: DifficultyConfig;
   medalTimes?: MedalTimesConfig;
 }

@@ -84,7 +84,7 @@ export class StateInterpolationBuffer {
     return this.frames.length;
   }
 
-  sample(nowMs: number, interpolationDelayMs = 80): SampledWorldState | undefined {
+  sample(nowMs: number, interpolationDelayMs = 65): SampledWorldState | undefined {
     if (this.frames.length === 0) return undefined;
     const latest = this.frames[this.frames.length - 1]!;
     if (this.frames.length === 1) {

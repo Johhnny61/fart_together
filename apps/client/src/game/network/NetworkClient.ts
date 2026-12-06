@@ -120,6 +120,7 @@ export interface NetworkClientCallbacks {
     players: NetworkPlayerMeta[];
   }) => void;
   onGameEvent?: (event: { type: string; payload: unknown }) => void;
+  onPingChange?: (pingMs: number) => void;
 }
 
 interface PendingInputEntry {
@@ -136,6 +137,7 @@ export class NetworkClient {
   private nextSequence = 1;
   private readonly pendingInputs: PendingInputEntry[] = [];
   private reconnectTimer?: ReturnType<typeof setTimeout>;
+  private pingTimer?: ReturnType<typeof setInterval>;
   private disposed = false;
   private lastRoomPhase: RoomPhase = 'LOBBY';
   private localPredictedAngle?: number;
@@ -203,6 +205,12 @@ export class NetworkClient {
     this.room.send(CLIENT_MESSAGE.restartCampaign, {});
   }
 
+  predictLocalOrbit(move: -1 | 0 | 1, dt: number): void {
+    if (this.lastRoomPhase === 'RACING' && this.localPredictedAngle !== undefined && move !== 0) {
+      this.localPredictedAngle += move * GAME_CONFIG.character.orbitSpeedRadiansPerSecond * dt;
+    }
+  }
+
   sendInput(move: -1 | 0 | 1, gas: boolean, dt = GAME_CONFIG.simulation.fixedTimeStepSeconds): PlayerInputCommand | undefined {
     if (!this.room || this.status !== 'connected') return undefined;
     const command: PlayerInputCommand = {
@@ -210,9 +218,6 @@ export class NetworkClient {
       gas,
       sequence: this.nextSequence++
     };
-    if (this.lastRoomPhase === 'RACING' && this.localPredictedAngle !== undefined && move !== 0) {
-      this.localPredictedAngle += move * GAME_CONFIG.character.orbitSpeedRadiansPerSecond * dt;
-    }
     this.pendingInputs.push({ command, dt });
     if (this.pendingInputs.length > 120) {
       this.pendingInputs.shift();
@@ -221,7 +226,7 @@ export class NetworkClient {
     return command;
   }
 
-  sampleState(nowMs = performance.now(), interpolationDelayMs = 80): SampledWorldState | undefined {
+  sampleState(nowMs = performance.now(), interpolationDelayMs = 65): SampledWorldState | undefined {
     const sampled = this.buffer.sample(nowMs, interpolationDelayMs);
     if (!sampled || !this.room) return sampled;
 
@@ -232,7 +237,7 @@ export class NetworkClient {
         this.localPredictedAngle = localPlayer.orbitAngle;
       } else {
         const diff = shortestAngleDelta(this.localPredictedAngle, localPlayer.orbitAngle);
-        if (Math.abs(diff) > 0.15) {
+        if (Math.abs(diff) > 0.25) {
           this.localPredictedAngle += diff * 0.25;
         }
       }
@@ -267,6 +272,7 @@ export class NetworkClient {
 
   async leave(): Promise<void> {
     this.clearReconnectTimer();
+    this.clearPingTimer();
     this.reconnectionToken = undefined;
     const room = this.room;
     this.room = undefined;
@@ -326,8 +332,24 @@ export class NetworkClient {
     room.onMessage(SERVER_EVENT.finished, (payload: RaceFinishedEvent) => {
       this.callbacks.onGameEvent?.({ type: SERVER_EVENT.finished, payload });
     });
+    room.onMessage(SERVER_EVENT.pong, (payload: { sentAt?: number }) => {
+      if (typeof payload?.sentAt === 'number') {
+        const rtt = Math.max(0, Math.round(performance.now() - payload.sentAt));
+        this.callbacks.onPingChange?.(rtt);
+      }
+    });
+
+    this.clearPingTimer();
+    const sendPing = () => {
+      if (this.room === room && this.status === 'connected') {
+        room.send(CLIENT_MESSAGE.ping, { sentAt: performance.now() });
+      }
+    };
+    sendPing();
+    this.pingTimer = setInterval(sendPing, 2000);
 
     room.onLeave((code) => {
+      this.clearPingTimer();
       if (this.disposed) return;
       // Code 1000 = normal consented leave
       if (code !== 1000 && this.reconnectionToken) {
@@ -419,6 +441,13 @@ export class NetworkClient {
     if (this.reconnectTimer !== undefined) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = undefined;
+    }
+  }
+
+  private clearPingTimer(): void {
+    if (this.pingTimer !== undefined) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = undefined;
     }
   }
 

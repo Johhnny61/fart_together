@@ -123,7 +123,6 @@ export class SceneManager {
     }
     this.updateCameraTrackForward(initialLevel.startPosition);
     this.createPostProcessing();
-    this.createIslandCluster();
     this.createRouteMarkers();
   }
 
@@ -181,12 +180,15 @@ export class SceneManager {
     this.elapsedSeconds += deltaSeconds;
 
     if (this.networkClient && this.networkClient.connectionStatus !== 'disconnected') {
+      const moveAxis = this.input.getMoveAxis();
+      const localMove: -1 | 0 | 1 = moveAxis > 0 ? 1 : moveAxis < 0 ? -1 : 0;
+      const localGas = this.input.isPressed('gas');
+      this.networkClient.predictLocalOrbit(localMove, deltaSeconds);
+
       const fixedDt = GAME_CONFIG.simulation.fixedTimeStepSeconds;
       this.inputAccumulator = Math.min(this.inputAccumulator + deltaSeconds, 0.1);
       while (this.inputAccumulator >= fixedDt) {
-        const moveAxis = this.input.getMoveAxis();
-        const move: -1 | 0 | 1 = moveAxis > 0 ? 1 : moveAxis < 0 ? -1 : 0;
-        this.networkClient.sendInput(move, this.input.isPressed('gas'), fixedDt);
+        this.networkClient.sendInput(localMove, localGas, fixedDt);
         this.inputAccumulator -= fixedDt;
       }
 
@@ -197,19 +199,21 @@ export class SceneManager {
           sampled.raft.rotationY,
           sampled.raft.linearVelocity
         );
-        const localMove = this.input.getMoveAxis();
         const localId = this.networkClient.sessionId;
+        const isRacing = this.networkClient.phase === 'RACING';
         let activeGasPlayers = 0;
-        sampled.players.forEach((player) => {
-          if (player.gasActive) activeGasPlayers += 1;
+        sampled.players.forEach((player, id) => {
+          const gasActive = id === localId && isRacing ? localGas : player.gasActive;
+          if (gasActive) activeGasPlayers += 1;
         });
         const teamSuperBoost = activeGasPlayers >= 2;
         sampled.players.forEach((player, id) => {
           const isLocal = id === localId;
-          const sign = isLocal ? (localMove > 0 ? 1 : localMove < 0 ? -1 : 0) : 0;
+          const sign = isLocal ? localMove : 0;
+          const gasActive = isLocal && isRacing ? localGas : player.gasActive;
           this.characters.setCharacterOrbit(id, player.orbitAngle, sign);
           this.characters.setCharacterMoving(id, isLocal && sign !== 0);
-          this.characters.setCharacterGasActive(id, player.gasActive);
+          this.characters.setCharacterGasActive(id, gasActive);
           this.characters.setCharacterSuperBoost(id, teamSuperBoost);
         });
         this.obstacles.update(this.elapsedSeconds, sampled.obstacles);
@@ -375,129 +379,6 @@ export class SceneManager {
         puff.isPickable = false;
       });
     });
-  }
-
-  private createIslandCluster(): void {
-    // Huge flat-topped terracotta canyon mesas with green grass caps around the aqueduct
-    [
-      new Vector3(15, -18, -32),
-      new Vector3(65, -18, 34),
-      new Vector3(110, -18, -36),
-      new Vector3(155, -18, 32),
-      new Vector3(-28, -18, 0),
-      new Vector3(200, -18, -22)
-    ].forEach((position, index) =>
-      this.createIsland(position, [14, 16, 15, 13, 12, 16][index]!, index)
-    );
-  }
-
-  private createIsland(position: Vector3, radius: number, index: number): void {
-    const mesaHeight = 22 + (index % 3) * 4;
-    const base = MeshBuilder.CreateCylinder(
-      `canyon-mesa-${index}`,
-      { diameterTop: radius * 1.48, diameterBottom: radius * 2.08, height: mesaHeight, tessellation: 18 },
-      this.scene
-    );
-    base.position = position.add(new Vector3(0, mesaHeight * 0.5, 0));
-    const mesaMat = this.createMaterial(
-      `canyon-mesa-mat-${index}`,
-      index % 2 === 0 ? '#e57a44' : '#d86234',
-      '#7a2f15'
-    );
-    mesaMat.emissiveColor = new Color3(0.22, 0.08, 0.02);
-    base.material = mesaMat;
-    base.refreshBoundingInfo(true);
-    base.alwaysSelectAsActiveMesh = true;
-    this.shadows.addShadowCaster(base);
-    base.receiveShadows = true;
-
-    const grass = MeshBuilder.CreateCylinder(
-      `canyon-grass-${index}`,
-      { diameterTop: radius * 1.44, diameterBottom: radius * 1.49, height: 1.0, tessellation: 18 },
-      this.scene
-    );
-    grass.position = position.add(new Vector3(0, mesaHeight + 0.45, 0));
-    const grassMat = this.createMaterial(`canyon-grass-mat-${index}`, '#74d458', '#2a6b31');
-    grassMat.emissiveColor = new Color3(0.08, 0.2, 0.05);
-    grass.material = grassMat;
-    grass.refreshBoundingInfo(true);
-    grass.alwaysSelectAsActiveMesh = true;
-    this.shadows.addShadowCaster(grass);
-
-    // Stylized bushes & rounded boulders on top of the mesa
-    const bushMat = this.createMaterial(`canyon-bush-mat-${index}`, '#4ebc5e', '#1c5c30');
-    const rockMat = this.createMaterial(`canyon-rock-mat-${index}`, '#b89f8d', '#4f4035');
-    for (let i = 0; i < 3; i += 1) {
-      const a = (i / 3) * Math.PI * 2 + index * 0.6;
-      const r = radius * 0.48;
-      const bush = MeshBuilder.CreateSphere(
-        `canyon-bush-${index}-${i}`,
-        { diameter: 1.8, segments: 10 },
-        this.scene
-      );
-      bush.position = position.add(new Vector3(Math.cos(a) * r, mesaHeight + 1.2, Math.sin(a) * r));
-      bush.scaling = new Vector3(1.2, 0.8, 1.1);
-      bush.material = bushMat;
-      this.shadows.addShadowCaster(bush);
-
-      const rock = MeshBuilder.CreateSphere(
-        `canyon-boulder-${index}-${i}`,
-        { diameter: 1.3, segments: 8 },
-        this.scene
-      );
-      rock.position = position.add(
-        new Vector3(Math.cos(a + 0.9) * r * 0.8, mesaHeight + 1.05, Math.sin(a + 0.9) * r * 0.8)
-      );
-      rock.scaling = new Vector3(1.15, 0.65, 0.95);
-      rock.material = rockMat;
-      this.shadows.addShadowCaster(rock);
-    }
-
-    const count = index % 2 === 0 ? 3 : 2;
-    for (let treeIndex = 0; treeIndex < count; treeIndex += 1) {
-      const angle = (treeIndex / count) * TAU + index;
-      this.createPalm(
-        position.add(
-          new Vector3(Math.cos(angle) * radius * 0.35, mesaHeight + 0.9, Math.sin(angle) * radius * 0.35)
-        ),
-        `palm-${index}-${treeIndex}`,
-        1.2 + (treeIndex % 2) * 0.25
-      );
-    }
-  }
-
-  private createPalm(position: Vector3, name: string, scale: number): void {
-    const trunk = MeshBuilder.CreateCylinder(
-      `${name}-trunk`,
-      {
-        diameterTop: 0.26 * scale,
-        diameterBottom: 0.42 * scale,
-        height: 3.2 * scale,
-        tessellation: 10
-      },
-      this.scene
-    );
-    trunk.position = position.add(new Vector3(0, 1.6 * scale, 0));
-    trunk.rotation.z = -0.12;
-    trunk.material = this.createMaterial(`${name}-trunk-material`, '#b86d3f', '#66342f');
-    this.shadows.addShadowCaster(trunk);
-
-    const leaves = this.createMaterial(`${name}-leaf-material`, '#3dba65', '#14634a');
-    for (let index = 0; index < 6; index += 1) {
-      const leaf = MeshBuilder.CreateSphere(
-        `${name}-leaf-${index}`,
-        { diameter: 1.42 * scale, segments: 10 },
-        this.scene
-      );
-      const angle = (index / 6) * TAU;
-      leaf.position = position.add(
-        new Vector3(Math.cos(angle) * 0.75 * scale, 3.15 * scale, Math.sin(angle) * 0.75 * scale)
-      );
-      leaf.scaling = new Vector3(1.3, 0.36, 0.65);
-      leaf.rotation.y = -angle;
-      leaf.material = leaves;
-      this.shadows.addShadowCaster(leaf);
-    }
   }
 
   private createRouteMarkers(): void {

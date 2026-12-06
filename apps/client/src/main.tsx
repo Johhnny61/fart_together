@@ -31,6 +31,7 @@ function GameShell() {
   const setRoomSnapshot = useGameStore((s) => s.setRoomSnapshot);
   const setLastEvent = useGameStore((s) => s.setLastEvent);
   const setGasEnergy = useGameStore((s) => s.setGasEnergy);
+  const setPingMs = useGameStore((s) => s.setPingMs);
   const setErrorMessage = useGameStore((s) => s.setErrorMessage);
   const setModal = useGameStore((s) => s.setModal);
   const setAudioSettings = useGameStore((s) => s.setAudioSettings);
@@ -54,7 +55,11 @@ function GameShell() {
     const { serverUrl, inviteRoomId } = getServerUrl();
 
     const networkClient = new NetworkClient(serverUrl, {
-      onStatusChange: (status) => setConnectionStatus(status),
+      onStatusChange: (status) => {
+        setConnectionStatus(status);
+        if (status === 'disconnected') setPingMs(null);
+      },
+      onPingChange: (pingMs) => setPingMs(pingMs),
       onRoomChange: (info) => {
         const lvl = getLevelById(info.levelId);
         const startX = lvl.startPosition.x;
@@ -175,7 +180,7 @@ function GameShell() {
       input.dispose();
       engineManager.dispose();
     };
-  }, [setConnectionStatus, setErrorMessage, setGasEnergy, setLastEvent, setModal, setRoomSnapshot, setSceneReady]);
+  }, [setConnectionStatus, setErrorMessage, setGasEnergy, setLastEvent, setModal, setPingMs, setRoomSnapshot, setSceneReady]);
 
   const actions: UiActions = useMemo(
     () => ({

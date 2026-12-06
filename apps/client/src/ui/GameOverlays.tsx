@@ -83,6 +83,7 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
     deathCount,
     trackProgress,
     gasEnergy,
+    pingMs,
     players,
     errorMessage,
     quality,
@@ -296,8 +297,13 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
             </div>
           </div>
 
-          {/* Top-Right: Wipes / Deaths Counter + Hull + Pause */}
+          {/* Top-Right: Ping + Wipes / Deaths Counter + Hull + Pause */}
           <div className="hud-top-right">
+            {pingMs !== null && (
+              <span className="hud-pill hud-ping-pill" title="Network Ping (RTT)">
+                {pingMs} ms
+              </span>
+            )}
             <span className="hud-pill hud-wipe-pill" title="Team Wipes">
               🦛 {deathCount}
             </span>

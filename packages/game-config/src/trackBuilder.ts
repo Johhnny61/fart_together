@@ -1,4 +1,5 @@
 import type {
+  CanyonMesaConfig,
   CheckpointConfig,
   DifficultyConfig,
   FinishZoneConfig,
@@ -100,6 +101,7 @@ export function buildTrackLevel(def: LevelDefinition): LevelConfig {
   }
 
   const start = def.waypoints[0] ?? { x: 0, y: 0, z: 0, width: 12 };
+  const mesas = generateCanyonMesas(def.id, segments);
 
   return {
     id: def.id,
@@ -111,7 +113,84 @@ export function buildTrackLevel(def: LevelDefinition): LevelConfig {
     checkpoints: def.checkpoints,
     finishZone: def.finishZone,
     obstacles: [...def.obstacles],
+    mesas,
     difficulty: def.difficulty,
     medalTimes: def.medalTimes
   };
+}
+
+function pointToSegmentDistXZ(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number
+): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-6) return Math.hypot(px - ax, pz - az);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / lenSq));
+  return Math.hypot(px - (ax + dx * t), pz - (az + dz * t));
+}
+
+function isMesaClearOfTrack(
+  mx: number,
+  mz: number,
+  rockRadius: number,
+  segments: readonly TrackSegmentConfig[]
+): boolean {
+  const effectiveRadius = rockRadius * 1.04;
+  for (const seg of segments) {
+    const dist = pointToSegmentDistXZ(mx, mz, seg.from.x, seg.from.z, seg.to.x, seg.to.z);
+    if (dist <= seg.width * 0.5 + effectiveRadius + 6) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function generateCanyonMesas(
+  levelId: string,
+  segments: readonly TrackSegmentConfig[]
+): CanyonMesaConfig[] {
+  if (segments.length === 0) return [];
+  const mesas: CanyonMesaConfig[] = [];
+  const step = Math.max(4, Math.floor(segments.length / 7));
+
+  for (let i = 1; i < segments.length; i += step) {
+    const seg = segments[i]!;
+    const dx = seg.to.x - seg.from.x;
+    const dz = seg.to.z - seg.from.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const nx = -dz / len;
+    const nz = dx / len;
+    const side = mesas.length % 2 === 0 ? 1 : -1;
+    const radius = 10 + (mesas.length % 4) * 1.5;
+    const height = 22 + (mesas.length % 3) * 4;
+    const baseOffset = seg.width * 0.5 + radius * 1.04 + 10;
+
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const offset = baseOffset + attempt * 6;
+      const mx = seg.from.x + nx * side * offset;
+      const mz = seg.from.z + nz * side * offset;
+      if (!isMesaClearOfTrack(mx, mz, radius, segments)) continue;
+
+      const overlapsOther = mesas.some(
+        (m) => Math.hypot(m.position.x - mx, m.position.z - mz) < (m.radius + radius) * 1.15
+      );
+      if (overlapsOther) continue;
+
+      mesas.push({
+        id: `${levelId}-mesa-${mesas.length}`,
+        position: { x: mx, y: seg.from.y - height + 4, z: mz },
+        radius,
+        height
+      });
+      break;
+    }
+  }
+
+  return mesas;
 }
