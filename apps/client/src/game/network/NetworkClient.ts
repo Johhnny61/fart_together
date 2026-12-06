@@ -137,6 +137,18 @@ export interface NetworkClientCallbacks {
   onGameEvent?: (event: { type: string; payload: unknown }) => void;
   onPingChange?: (pingMs: number) => void;
   onTransportModeChange?: (mode: TransportMode) => void;
+  onRoomClosed?: (reason: string) => void;
+}
+
+function getOrCreateClientId(): string {
+  if (typeof window !== 'undefined' && window.sessionStorage) {
+    const existing = window.sessionStorage.getItem('ft_client_id');
+    if (existing) return existing;
+    const created = `c_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
+    window.sessionStorage.setItem('ft_client_id', created);
+    return created;
+  }
+  return `c_${Math.random().toString(36).slice(2)}`;
 }
 
 interface PendingInputEntry {
@@ -155,7 +167,11 @@ export class NetworkClient {
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private pingTimer?: ReturnType<typeof setInterval>;
   private disposed = false;
+  private isConnecting = false;
+  private manualLeave = false;
+  private readonly clientId = getOrCreateClientId();
   private lastRoomPhase: RoomPhase = 'LOBBY';
+  private lastLevelId = 'canyon-start';
   private hostId = '';
   private localPredictedAngle?: number;
   private p2p?: P2PTransport;
@@ -197,14 +213,38 @@ export class NetworkClient {
     return this.lastTransportMode;
   }
 
-  async connect(options: JoinGameOptions & { roomId?: string } = {}): Promise<Room<ServerGameStateView>> {
-    this.setStatus('connecting');
-    const room = options.roomId
-      ? await this.client.joinById<ServerGameStateView>(options.roomId, options)
-      : await this.client.joinOrCreate<ServerGameStateView>('game', options);
+  get currentLevelId(): string {
+    if (this.isHost && this.hostRunner?.isReady) {
+      return this.hostRunner.currentLevelId;
+    }
+    return this.lastLevelId;
+  }
 
-    this.attachRoom(room);
-    return room;
+  async connect(options: JoinGameOptions & { roomId?: string } = {}): Promise<Room<ServerGameStateView>> {
+    if (this.isConnecting) {
+      throw new Error('Connection already in progress.');
+    }
+    this.isConnecting = true;
+    this.manualLeave = false;
+    try {
+      if (this.room || this.p2p || this.hostRunner) {
+        await this.leave();
+        this.manualLeave = false;
+      }
+      this.setStatus('connecting');
+      const joinOptions: JoinGameOptions = {
+        ...options,
+        clientId: options.clientId ?? this.clientId
+      };
+      const room = options.roomId
+        ? await this.client.joinById<ServerGameStateView>(options.roomId, joinOptions)
+        : await this.client.joinOrCreate<ServerGameStateView>('game', joinOptions);
+
+      this.attachRoom(room);
+      return room;
+    } finally {
+      this.isConnecting = false;
+    }
   }
 
   sendStart(force = false): void {
@@ -368,21 +408,38 @@ export class NetworkClient {
   }
 
   async leave(): Promise<void> {
+    this.manualLeave = true;
     this.clearReconnectTimer();
     this.clearPingTimer();
     this.reconnectionToken = undefined;
-    this.p2p?.dispose();
-    this.p2p = undefined;
-    this.hostRunner?.dispose();
-    this.hostRunner = undefined;
     const room = this.room;
     this.room = undefined;
     this.hostId = '';
-    this.buffer.clear();
-    this.pendingInputs.length = 0;
-    this.setStatus('disconnected');
-    if (room) {
-      await room.leave(true);
+    this.lastRoomPhase = 'LOBBY';
+    this.lastLevelId = 'canyon-start';
+    this.localPredictedAngle = undefined;
+    try {
+      this.p2p?.dispose();
+    } finally {
+      this.p2p = undefined;
+      try {
+        this.hostRunner?.dispose();
+      } finally {
+        this.hostRunner = undefined;
+        this.buffer.clear();
+        this.pendingInputs.length = 0;
+        this.setStatus('disconnected');
+        if (room) {
+          try {
+            await Promise.race([
+              room.leave(true),
+              new Promise<void>((resolve) => setTimeout(resolve, 500))
+            ]);
+          } catch {
+            // Ignore socket errors during optimistic leave
+          }
+        }
+      }
     }
   }
 
@@ -432,6 +489,7 @@ export class NetworkClient {
     room.onStateChange((state) => {
       this.hostId = state.hostId ?? '';
       this.lastRoomPhase = state.phase ?? 'LOBBY';
+      this.lastLevelId = state.levelId ?? this.lastLevelId;
 
       const playersMeta = this.getPlayersMeta();
       const peerIds = playersMeta.map((p) => p.id);
@@ -541,13 +599,22 @@ export class NetworkClient {
     sendPing();
     this.pingTimer = setInterval(sendPing, 2000);
 
+    room.onError((_code, _message) => {
+      if (this.disposed || this.manualLeave) return;
+      void this.leave().then(() => {
+        this.callbacks.onRoomClosed?.('Соединение с комнатой закрыто');
+      });
+    });
+
     room.onLeave((code) => {
       this.clearPingTimer();
-      if (this.disposed) return;
+      if (this.disposed || this.manualLeave) return;
       if (code !== 1000 && this.reconnectionToken) {
         this.scheduleReconnect(0);
       } else {
-        this.setStatus('disconnected');
+        void this.leave().then(() => {
+          this.callbacks.onRoomClosed?.('Соединение с комнатой закрыто');
+        });
       }
     });
   }
@@ -639,10 +706,18 @@ export class NetworkClient {
 
   private applyIncomingNetworkSnapshot(snapshot: NetworkWorldSnapshot): void {
     if (!snapshot || !this.room) return;
+    const phaseChanged = snapshot.phase !== this.lastRoomPhase;
+    const levelChanged = snapshot.levelId !== this.lastLevelId;
     this.lastRoomPhase = snapshot.phase;
+    this.lastLevelId = snapshot.levelId;
 
+    // Source of truth for players is strictly room.state.players from Colyseus
+    const authoritativePlayers = this.room.state?.players;
     const players = new Map<string, InterpolatedPlayerState>();
     for (const p of snapshot.players) {
+      if (authoritativePlayers && !authoritativePlayers.has(p.id)) {
+        continue;
+      }
       players.set(p.id, {
         id: p.id,
         orbitAngle: p.orbitAngle,
@@ -672,7 +747,7 @@ export class NetworkClient {
     });
 
     const now = performance.now();
-    if (now - this.lastRoomSyncMs >= 100) {
+    if (phaseChanged || levelChanged || now - this.lastRoomSyncMs >= 100) {
       this.lastRoomSyncMs = now;
       const lvlIdx = LEVELS.findIndex((l) => l.id === snapshot.levelId);
       this.callbacks.onRoomChange?.({
@@ -805,11 +880,13 @@ export class NetworkClient {
         const room = await this.client.reconnect<ServerGameStateView>(this.reconnectionToken);
         this.attachRoom(room);
       } catch {
-        if (attempt < 5) {
+        if (attempt < 3) {
           this.scheduleReconnect(attempt + 1);
         } else {
           this.reconnectionToken = undefined;
-          this.setStatus('disconnected');
+          void this.leave().then(() => {
+            this.callbacks.onRoomClosed?.('Соединение с комнатой закрыто');
+          });
         }
       }
     }, delayMs);

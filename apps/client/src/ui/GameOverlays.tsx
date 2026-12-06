@@ -114,6 +114,7 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
     pingMs,
     transportMode,
     hostId,
+    isHost,
     players,
     errorMessage,
     quality,
@@ -284,6 +285,12 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
             <ul className="player-list">
               {players.map((p) => {
                 const sideLabel = SIDE_OPTIONS.find((s) => s.id === p.startSide)?.label ?? 'Сзади';
+                const statusBadge =
+                  p.status !== 'connected'
+                    ? '🟡 Подключается...'
+                    : p.ready
+                      ? '🟢 Готов'
+                      : '⚪ Ожидание';
                 return (
                   <li key={p.id} className="player-row">
                     <span className={`color-dot color-dot--${p.color}`} />
@@ -291,19 +298,29 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
                       {p.nickname} {p.id === sessionId ? '(You)' : ''}{' '}
                       {p.id === hostId ? '· HOST' : ''} · {sideLabel}
                     </span>
-                    <span className="player-row__badge">
-                      {p.ready ? 'READY' : 'WAITING'}
-                    </span>
+                    <span className="player-row__badge">{statusBadge}</span>
                   </li>
                 );
               })}
             </ul>
 
+            {players.length > 1 && !players.every((p) => p.status === 'connected' && p.ready) && (
+              <p className="panel-muted">Ожидаем готовности всех игроков...</p>
+            )}
+
             <div className="button-row">
               <button type="button" className="btn-secondary" onClick={actions.onToggleReady}>
                 {localPlayer?.ready ? 'Unready' : 'Ready'}
               </button>
-              <button type="button" className="btn-primary" onClick={actions.onStartRace}>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={
+                  (players.length > 1 && !isHost) ||
+                  (players.length > 1 && !players.every((p) => p.status === 'connected' && p.ready))
+                }
+                onClick={actions.onStartRace}
+              >
                 Start Race
               </button>
               <button type="button" className="btn-ghost" onClick={actions.onLeaveRoom}>

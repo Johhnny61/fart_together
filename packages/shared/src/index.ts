@@ -60,6 +60,7 @@ export interface JoinGameOptions {
   hat?: HippoHat;
   color?: PlayerColor;
   startSide?: StartSide;
+  clientId?: string;
 }
 
 export interface PlayerInputCommand {

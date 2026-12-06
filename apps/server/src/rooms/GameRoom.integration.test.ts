@@ -174,4 +174,37 @@ describe('GameRoom signaling, lobby, and relay integration', () => {
 
     await Promise.all([room1.leave(), room2.leave()]);
   });
+
+  it('handles 2-player lobby -> start -> player leave -> rejoin without ghosts -> lobby exit', async () => {
+    const server = await createFartServer();
+    servers.push(server);
+    const port = await server.listen(0, '127.0.0.1');
+    const endpoint = `ws://127.0.0.1:${port}`;
+
+    const client1 = new Client(endpoint);
+    const client2 = new Client(endpoint);
+    const room1 = await client1.create('game', { nickname: 'Host', clientId: 'tab-1' });
+    const room2 = await client2.joinById(room1.roomId, { nickname: 'Guest', clientId: 'tab-2' });
+    await waitFor(() => room1.state.players.size === 2 && room2.state.players.size === 2);
+
+    // Start match
+    room1.onMessage(SERVER_EVENT.started, () => {});
+    room2.onMessage(SERVER_EVENT.started, () => {});
+    room1.send(CLIENT_MESSAGE.start, { force: true });
+    await waitFor(() => room1.state.phase === 'RACING');
+
+    // Guest leaves cleanly -> immediately removed, no ghost
+    const oldGuestId = room2.sessionId;
+    await room2.leave(true);
+    await waitFor(() => room1.state.players.size === 1 && !room1.state.players.has(oldGuestId));
+
+    // Guest rejoins with same clientId -> still only 2 players, no duplicate ghost
+    const room2Rejoined = await client2.joinById(room1.roomId, { nickname: 'Guest', clientId: 'tab-2' });
+    await waitFor(() => room1.state.players.size === 2 && room2Rejoined.state.players.size === 2);
+
+    // Both leave
+    await room2Rejoined.leave(true);
+    await waitFor(() => room1.state.players.size === 1);
+    await room1.leave(true);
+  });
 });

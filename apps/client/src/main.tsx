@@ -71,6 +71,12 @@ function GameShell() {
       },
       onPingChange: (pingMs) => setPingMs(pingMs),
       onTransportModeChange: (mode) => setTransportMode(mode),
+      onRoomClosed: (reason) => {
+        audio.stopMusic();
+        sceneRef.current?.syncNetworkPlayers([]);
+        resetSession();
+        setErrorMessage(reason);
+      },
       onRoomChange: (info) => {
         const lvl = getLevelById(info.levelId);
         const startX = lvl.startPosition.x;
@@ -198,7 +204,7 @@ function GameShell() {
       input.dispose();
       engineManager.dispose();
     };
-  }, [setConnectionStatus, setErrorMessage, setGasEnergy, setLastEvent, setModal, setPingMs, setRoomSnapshot, setSceneReady, setTransportMode]);
+  }, [resetSession, setConnectionStatus, setErrorMessage, setGasEnergy, setLastEvent, setModal, setPingMs, setRoomSnapshot, setSceneReady, setTransportMode]);
 
   const actions: UiActions = useMemo(
     () => ({
@@ -265,7 +271,9 @@ function GameShell() {
       },
       onLeaveRoom: () => {
         audioRef.current.stopMusic();
-        void networkRef.current?.leave().then(() => resetSession());
+        sceneRef.current?.syncNetworkPlayers([]);
+        resetSession();
+        void networkRef.current?.leave();
       },
       onUpdateAudio: (partial: Partial<AudioVolumeSettings>) => {
         audioRef.current.updateSettings(partial);

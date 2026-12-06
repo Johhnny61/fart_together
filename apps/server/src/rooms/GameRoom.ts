@@ -20,7 +20,7 @@ import {
 import { createGameState, GameState, ObstacleState, PlayerState, setVec3 } from '../state/GameState.js';
 
 const VALID_HATS: readonly HippoHat[] = ['none', 'crown', 'duck', 'pirate', 'glasses'];
-const RECONNECT_GRACE_SECONDS = 15;
+const RECONNECT_GRACE_SECONDS = 2;
 const COUNTDOWN_DURATION_MS = 3000;
 
 function round2(v: number): number {
@@ -31,6 +31,7 @@ export class GameRoom extends Room<{ state: GameState }> {
   override maxClients = GAME_CONFIG.room.maxPlayers;
   private nextPlayerNumber = 1;
   private countdownTimer?: ReturnType<typeof setInterval>;
+  private readonly clientIdsBySession = new Map<string, string>();
 
   override async onCreate(options: JoinGameOptions = {}): Promise<void> {
     this.setState(createGameState());
@@ -113,6 +114,19 @@ export class GameRoom extends Room<{ state: GameState }> {
   }
 
   override onJoin(client: Client, options: JoinGameOptions = {}): void {
+    // Evict any existing ghost session with the same clientId
+    if (typeof options.clientId === 'string' && options.clientId.length > 0) {
+      for (const [existingSessionId, existingClientId] of [...this.clientIdsBySession.entries()]) {
+        if (existingClientId === options.clientId && existingSessionId !== client.sessionId) {
+          this.clientIdsBySession.delete(existingSessionId);
+          this.state.players.delete(existingSessionId);
+          const staleClient = this.clients.find((c) => c.sessionId === existingSessionId);
+          staleClient?.leave(4000, 'Replaced by newer session');
+        }
+      }
+      this.clientIdsBySession.set(client.sessionId, options.clientId);
+    }
+
     const player = new PlayerState();
     player.id = client.sessionId;
     player.nickname = sanitizeNickname(options.nickname) ?? `Hippo ${this.nextPlayerNumber++}`;
@@ -154,6 +168,7 @@ export class GameRoom extends Room<{ state: GameState }> {
   }
 
   override onLeave(client: Client): void {
+    this.clientIdsBySession.delete(client.sessionId);
     this.state.players.delete(client.sessionId);
 
     // Host migration: promote the next connected player if the current host left

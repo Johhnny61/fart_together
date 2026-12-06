@@ -201,6 +201,15 @@ export class SceneManager {
 
       this.networkClient.stepHost(deltaSeconds);
 
+      const authoritativePlayers = this.networkClient.getPlayersMeta();
+      this.characters.syncNetworkPlayers(authoritativePlayers);
+      const validPlayerIds = new Set(authoritativePlayers.map((p) => p.id));
+
+      const targetLevelId = this.networkClient.currentLevelId;
+      if (targetLevelId && targetLevelId !== this.currentLevelId) {
+        this.setLevel(targetLevelId);
+      }
+
       const sampled = this.networkClient.sampleState(performance.now());
       if (sampled) {
         this.raft.setAuthoritativePose(
@@ -212,11 +221,13 @@ export class SceneManager {
         const isRacing = this.networkClient.phase === 'RACING';
         let activeGasPlayers = 0;
         sampled.players.forEach((player, id) => {
+          if (!validPlayerIds.has(id)) return;
           const gasActive = id === localId && isRacing ? localGas : player.gasActive;
           if (gasActive) activeGasPlayers += 1;
         });
         const teamSuperBoost = activeGasPlayers >= 2;
         sampled.players.forEach((player, id) => {
+          if (!validPlayerIds.has(id)) return;
           const isLocal = id === localId;
           const sign = isLocal ? localMove : 0;
           const gasActive = isLocal && isRacing ? localGas : player.gasActive;
