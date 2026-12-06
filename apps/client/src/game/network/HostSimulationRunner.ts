@@ -140,7 +140,11 @@ export class HostSimulationRunner {
       if (existing) {
         existing.slotIndex = meta.slotIndex;
         existing.startSide = meta.startSide;
-        existing.status = meta.status;
+        if (this.phase === 'LOBBY' || meta.status === 'disconnected') {
+          existing.status = meta.status;
+        } else if (existing.status === 'disconnected' && meta.status === 'connected') {
+          existing.status = 'connected';
+        }
       } else {
         this.players.set(meta.id, {
           id: meta.id,

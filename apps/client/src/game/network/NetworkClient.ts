@@ -499,11 +499,16 @@ export class NetworkClient {
         this.p2p?.syncHostPeers(room.sessionId, peerIds);
       } else {
         this.p2p?.keepOnlyPeer(this.hostId || undefined);
-        // If we are no longer host (shouldn't happen) or waiting on lobby/relay
         this.pushColyseusFallbackSnapshot(state);
       }
 
       this.updateTransportMode();
+      if (this.isHost && this.hostRunner?.isReady && this.hostRunner.currentPhase !== 'LOBBY' && this.hostRunner.currentPhase !== 'COUNTDOWN') {
+        return;
+      }
+      if (!this.isHost && this.buffer.size > 0 && state.phase !== 'LOBBY' && state.phase !== 'COUNTDOWN') {
+        return;
+      }
       this.emitRoomInfoFromColyseus(room, state, playersMeta);
     });
 
@@ -633,6 +638,16 @@ export class NetworkClient {
             this.room.send(CLIENT_MESSAGE.relayEvent, { type, payload });
           }
           this.room.send(CLIENT_MESSAGE.hostEvent, { type, payload });
+          if (
+            type === SERVER_EVENT.died ||
+            type === SERVER_EVENT.respawned ||
+            type === SERVER_EVENT.finished ||
+            type === SERVER_EVENT.restarted ||
+            type === SERVER_EVENT.levelComplete ||
+            type === SERVER_EVENT.campaignComplete
+          ) {
+            this.pushHostSnapshot(true);
+          }
         }
       });
       void this.hostRunner.init(state.levelId ?? 'canyon-start').then(() => {
