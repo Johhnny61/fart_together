@@ -152,6 +152,9 @@ importers:
 
   packages/game-config:
     dependencies:
+      '@dimforge/rapier3d-compat':
+        specifier: ^0.19.3
+        version: 0.19.3
       '@fart-together/shared':
         specifier: workspace:*
         version: link:../shared
