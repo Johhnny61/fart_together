@@ -55,6 +55,39 @@ function GameShell() {
   const networkRef = useRef<NetworkClient | undefined>(undefined);
 
   useEffect(() => {
+    const preventDefault = (event: Event) => {
+      event.preventDefault();
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length <= 1) return;
+      const target = event.target;
+      const isGameControl =
+        target instanceof Element &&
+        (Boolean(target.closest('.touch-controls-left, .touch-controls-right')) ||
+          target.tagName === 'CANVAS');
+      if (!isGameControl) {
+        event.preventDefault();
+      }
+    };
+
+    document.addEventListener('gesturestart', preventDefault, { passive: false });
+    document.addEventListener('gesturechange', preventDefault, { passive: false });
+    document.addEventListener('gestureend', preventDefault, { passive: false });
+    document.addEventListener('dblclick', preventDefault, { passive: false });
+    document.addEventListener('contextmenu', preventDefault, { passive: false });
+    document.addEventListener('touchstart', onTouchStart, { passive: false });
+
+    return () => {
+      document.removeEventListener('gesturestart', preventDefault);
+      document.removeEventListener('gesturechange', preventDefault);
+      document.removeEventListener('gestureend', preventDefault);
+      document.removeEventListener('dblclick', preventDefault);
+      document.removeEventListener('contextmenu', preventDefault);
+      document.removeEventListener('touchstart', onTouchStart);
+    };
+  }, []);
+
+  useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
 

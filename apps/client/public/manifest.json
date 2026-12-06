@@ -1,0 +1,9 @@
+{
+  "name": "Fart Together",
+  "short_name": "Fart Together",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#123d5d",
+  "theme_color": "#123d5d"
+}
