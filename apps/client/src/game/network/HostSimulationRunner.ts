@@ -478,6 +478,7 @@ export class HostSimulationRunner {
 
   private killTeam(hazardId: string): void {
     if (this.phase !== 'RACING') return;
+    console.info('[HostSim] killTeam', { hazardId, tick: this.tick, deathCount: this.deathCount + 1 });
     this.phase = 'DEAD';
     this.deathCount += 1;
     const respawnDelayMs = this.levelManager.level.difficulty.respawnDelayMs;
@@ -498,6 +499,7 @@ export class HostSimulationRunner {
   private respawnTeam(): void {
     const saved = this.checkpointManager?.getRespawnState();
     const respawnPos = saved?.position ?? this.levelManager.level.startPosition;
+    console.info('[HostSim] respawnTeam', { checkpointIndex: this.checkpointIndex, respawnPos });
     this.raftHealth = this.maxRaftHealth;
     this.invulnerableUntilTick =
       this.tick + Math.ceil(GAME_CONFIG.raft.invulnerabilityMs / (1000 / GAME_CONFIG.simulation.tickRateHz));

@@ -208,6 +208,7 @@ export class P2PTransport {
   }
 
   private async initiateOffer(peerId: string): Promise<void> {
+    console.info('[P2P] Initiating WebRTC offer to peer', peerId);
     const entry = this.createPeerEntry(peerId);
 
     const stateChannel = entry.pc.createDataChannel('state-unreliable', {
@@ -302,6 +303,7 @@ export class P2PTransport {
 
     channel.onopen = () => {
       if (this.isPeerP2PReady(entry.peerId)) {
+        console.info('[P2P] DataChannels open (P2P active) with peer', entry.peerId);
         this.clearEntryTimeout(entry);
         entry.fallbackToRelay = false;
         this.callbacks.onTransportStateChange?.();
@@ -316,6 +318,7 @@ export class P2PTransport {
   private markRelayFallback(entry: PeerEntry): void {
     this.clearEntryTimeout(entry);
     if (!entry.fallbackToRelay) {
+      console.warn('[P2P] Falling back to Colyseus Relay for peer', entry.peerId);
       entry.fallbackToRelay = true;
       this.callbacks.onTransportStateChange?.();
     }

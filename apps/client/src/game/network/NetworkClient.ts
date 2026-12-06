@@ -221,13 +221,16 @@ export class NetworkClient {
   }
 
   async connect(options: JoinGameOptions & { roomId?: string } = {}): Promise<Room<ServerGameStateView>> {
+    console.info('[Net] connect() called', { roomId: options.roomId ?? 'create', clientId: this.clientId });
     if (this.isConnecting) {
+      console.warn('[Net] connect() blocked: already connecting');
       throw new Error('Connection already in progress.');
     }
     this.isConnecting = true;
     this.manualLeave = false;
     try {
       if (this.room || this.p2p || this.hostRunner) {
+        console.info('[Net] Cleaning up previous session before new connect');
         await this.leave();
         this.manualLeave = false;
       }
@@ -240,8 +243,13 @@ export class NetworkClient {
         ? await this.client.joinById<ServerGameStateView>(options.roomId, joinOptions)
         : await this.client.joinOrCreate<ServerGameStateView>('game', joinOptions);
 
+      console.info('[Net] Connected to room', { roomId: room.roomId, sessionId: room.sessionId });
       this.attachRoom(room);
       return room;
+    } catch (err) {
+      console.error('[Net] connect() failed', err);
+      this.setStatus('disconnected');
+      throw err;
     } finally {
       this.isConnecting = false;
     }
@@ -408,6 +416,7 @@ export class NetworkClient {
   }
 
   async leave(): Promise<void> {
+    console.info('[Net] leave() called', { roomId: this.room?.roomId, sessionId: this.room?.sessionId });
     this.manualLeave = true;
     this.clearReconnectTimer();
     this.clearPingTimer();
@@ -487,9 +496,23 @@ export class NetworkClient {
     );
 
     room.onStateChange((state) => {
+      if (this.room !== room) return;
+      const prevHost = this.hostId;
+      const prevPhase = this.lastRoomPhase;
       this.hostId = state.hostId ?? '';
       this.lastRoomPhase = state.phase ?? 'LOBBY';
       this.lastLevelId = state.levelId ?? this.lastLevelId;
+      if (prevHost !== this.hostId || prevPhase !== this.lastRoomPhase) {
+        console.info('[Net] Room state update', {
+          roomId: room.roomId,
+          sessionId: room.sessionId,
+          hostId: this.hostId,
+          isHost: this.isHost,
+          phase: this.lastRoomPhase,
+          levelId: this.lastLevelId,
+          players: state.players?.size ?? 0
+        });
+      }
 
       const playersMeta = this.getPlayersMeta();
       const peerIds = playersMeta.map((p) => p.id);
@@ -604,17 +627,27 @@ export class NetworkClient {
     sendPing();
     this.pingTimer = setInterval(sendPing, 2000);
 
-    room.onError((_code, _message) => {
-      if (this.disposed || this.manualLeave) return;
+    room.onError((code, message) => {
+      console.error('[Net] room.onError', { roomId: room.roomId, code, message, isCurrent: this.room === room });
+      if (this.room !== room || this.disposed || this.manualLeave) return;
       void this.leave().then(() => {
         this.callbacks.onRoomClosed?.('Соединение с комнатой закрыто');
       });
     });
 
     room.onLeave((code) => {
+      console.warn('[Net] room.onLeave', {
+        roomId: room.roomId,
+        sessionId: room.sessionId,
+        code,
+        manualLeave: this.manualLeave,
+        phase: this.lastRoomPhase,
+        isCurrent: this.room === room
+      });
+      if (this.room !== room) return;
       this.clearPingTimer();
       if (this.disposed || this.manualLeave) return;
-      if (code !== 1000 && this.reconnectionToken) {
+      if (code !== 1000 && code !== 4000 && this.lastRoomPhase !== 'LOBBY' && this.reconnectionToken) {
         this.scheduleReconnect(0);
       } else {
         void this.leave().then(() => {
@@ -886,15 +919,19 @@ export class NetworkClient {
 
   private scheduleReconnect(attempt: number): void {
     if (this.disposed || !this.reconnectionToken) return;
+    console.info('[Net] scheduleReconnect', { attempt });
     this.setStatus('reconnecting');
     const delayMs = Math.min(500 * Math.pow(2, attempt), 4000);
     this.clearReconnectTimer();
     this.reconnectTimer = setTimeout(async () => {
       if (this.disposed || !this.reconnectionToken) return;
       try {
+        console.info('[Net] Attempting reconnect', { attempt });
         const room = await this.client.reconnect<ServerGameStateView>(this.reconnectionToken);
+        console.info('[Net] Reconnected successfully', { roomId: room.roomId, sessionId: room.sessionId });
         this.attachRoom(room);
-      } catch {
+      } catch (err) {
+        console.warn('[Net] Reconnect attempt failed', { attempt, err });
         if (attempt < 3) {
           this.scheduleReconnect(attempt + 1);
         } else {

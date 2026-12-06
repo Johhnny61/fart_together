@@ -114,10 +114,22 @@ export class GameRoom extends Room<{ state: GameState }> {
   }
 
   override onJoin(client: Client, options: JoinGameOptions = {}): void {
+    console.info('[Room] onJoin', {
+      roomId: this.roomId,
+      sessionId: client.sessionId,
+      clientId: options.clientId,
+      phase: this.state.phase,
+      playersBefore: this.state.players.size
+    });
     // Evict any existing ghost session with the same clientId
     if (typeof options.clientId === 'string' && options.clientId.length > 0) {
       for (const [existingSessionId, existingClientId] of [...this.clientIdsBySession.entries()]) {
         if (existingClientId === options.clientId && existingSessionId !== client.sessionId) {
+          console.warn('[Room] Evicting stale session for clientId', {
+            oldSessionId: existingSessionId,
+            newSessionId: client.sessionId,
+            clientId: options.clientId
+          });
           this.clientIdsBySession.delete(existingSessionId);
           this.state.players.delete(existingSessionId);
           const staleClient = this.clients.find((c) => c.sessionId === existingSessionId);
@@ -168,6 +180,12 @@ export class GameRoom extends Room<{ state: GameState }> {
   }
 
   override onLeave(client: Client): void {
+    console.info('[Room] onLeave', {
+      roomId: this.roomId,
+      sessionId: client.sessionId,
+      wasHost: this.state.hostId === client.sessionId,
+      remaining: this.state.players.size - 1
+    });
     this.clientIdsBySession.delete(client.sessionId);
     this.state.players.delete(client.sessionId);
 
@@ -224,49 +242,53 @@ export class GameRoom extends Room<{ state: GameState }> {
 
   private applyHostSnapshotSummary(snapshot: NetworkWorldSnapshot): void {
     if (!snapshot || typeof snapshot !== 'object') return;
-    if (snapshot.phase && this.state.phase !== 'LOBBY' && this.state.phase !== 'COUNTDOWN') {
-      this.state.phase = snapshot.phase;
-    }
-    if (snapshot.levelId && snapshot.levelId !== this.state.levelId) {
-      this.applyLevelMetadata(snapshot.levelId);
-    }
-    if (typeof snapshot.tick === 'number') this.state.tick = snapshot.tick;
-    if (typeof snapshot.checkpointIndex === 'number') this.state.checkpointIndex = snapshot.checkpointIndex;
-    if (typeof snapshot.levelElapsedMs === 'number') this.state.levelElapsedMs = snapshot.levelElapsedMs;
-    if (typeof snapshot.totalCampaignMs === 'number') this.state.totalCampaignMs = snapshot.totalCampaignMs;
-    if (typeof snapshot.countdownRemainingMs === 'number') this.state.countdownRemainingMs = snapshot.countdownRemainingMs;
-    if (typeof snapshot.nextLevelCountdownMs === 'number') this.state.nextLevelCountdownMs = snapshot.nextLevelCountdownMs;
-    if (typeof snapshot.raftHealth === 'number') this.state.raftHealth = snapshot.raftHealth;
-    if (typeof snapshot.maxRaftHealth === 'number') this.state.maxRaftHealth = snapshot.maxRaftHealth;
-    if (typeof snapshot.deathCount === 'number') this.state.deathCount = snapshot.deathCount;
-
-    if (snapshot.raft) {
-      setVec3(
-        this.state.raft.position,
-        round2(snapshot.raft.position.x),
-        round2(snapshot.raft.position.y),
-        round2(snapshot.raft.position.z)
-      );
-      setVec3(
-        this.state.raft.linearVelocity,
-        round2(snapshot.raft.linearVelocity.x),
-        round2(snapshot.raft.linearVelocity.y),
-        round2(snapshot.raft.linearVelocity.z)
-      );
-      this.state.raft.rotationY = round2(snapshot.raft.rotationY);
-      this.state.raft.angularVelocityY = round2(snapshot.raft.angularVelocityY);
-    }
-
-    if (Array.isArray(snapshot.players)) {
-      for (const sp of snapshot.players) {
-        const ps = this.state.players.get(sp.id);
-        if (!ps) continue;
-        ps.orbitAngle = round2(sp.orbitAngle);
-        ps.gasActive = sp.gasActive;
-        ps.status = sp.status;
-        ps.checkpointIndex = sp.checkpointIndex;
-        ps.lastProcessedInputSequence = sp.lastProcessedInputSequence;
+    try {
+      if (snapshot.phase && this.state.phase !== 'LOBBY' && this.state.phase !== 'COUNTDOWN') {
+        this.state.phase = snapshot.phase;
       }
+      if (snapshot.levelId && snapshot.levelId !== this.state.levelId) {
+        this.applyLevelMetadata(snapshot.levelId);
+      }
+      if (typeof snapshot.tick === 'number') this.state.tick = snapshot.tick;
+      if (typeof snapshot.checkpointIndex === 'number') this.state.checkpointIndex = snapshot.checkpointIndex;
+      if (typeof snapshot.levelElapsedMs === 'number') this.state.levelElapsedMs = snapshot.levelElapsedMs;
+      if (typeof snapshot.totalCampaignMs === 'number') this.state.totalCampaignMs = snapshot.totalCampaignMs;
+      if (typeof snapshot.countdownRemainingMs === 'number') this.state.countdownRemainingMs = snapshot.countdownRemainingMs;
+      if (typeof snapshot.nextLevelCountdownMs === 'number') this.state.nextLevelCountdownMs = snapshot.nextLevelCountdownMs;
+      if (typeof snapshot.raftHealth === 'number') this.state.raftHealth = snapshot.raftHealth;
+      if (typeof snapshot.maxRaftHealth === 'number') this.state.maxRaftHealth = snapshot.maxRaftHealth;
+      if (typeof snapshot.deathCount === 'number') this.state.deathCount = snapshot.deathCount;
+
+      if (snapshot.raft?.position && snapshot.raft?.linearVelocity) {
+        setVec3(
+          this.state.raft.position,
+          round2(snapshot.raft.position.x),
+          round2(snapshot.raft.position.y),
+          round2(snapshot.raft.position.z)
+        );
+        setVec3(
+          this.state.raft.linearVelocity,
+          round2(snapshot.raft.linearVelocity.x),
+          round2(snapshot.raft.linearVelocity.y),
+          round2(snapshot.raft.linearVelocity.z)
+        );
+        this.state.raft.rotationY = round2(snapshot.raft.rotationY ?? 0);
+        this.state.raft.angularVelocityY = round2(snapshot.raft.angularVelocityY ?? 0);
+      }
+
+      if (Array.isArray(snapshot.players)) {
+        for (const sp of snapshot.players) {
+          const ps = this.state.players.get(sp.id);
+          if (!ps) continue;
+          ps.orbitAngle = round2(sp.orbitAngle);
+          ps.gasActive = sp.gasActive;
+          ps.status = sp.status;
+          ps.checkpointIndex = sp.checkpointIndex;
+          ps.lastProcessedInputSequence = sp.lastProcessedInputSequence;
+        }
+      }
+    } catch (err) {
+      console.error('[Room] applyHostSnapshotSummary failed', err);
     }
   }
 
