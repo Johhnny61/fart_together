@@ -120,7 +120,9 @@ export class HostSimulationRunner {
     }
   ): void {
     const prevPhase = this.phase;
-    this.phase = phase;
+    if (this.phase === 'LOBBY' || this.phase === 'COUNTDOWN' || phase === 'LOBBY') {
+      this.phase = phase;
+    }
 
     if (levelId !== this.levelManager.level.id) {
       this.loadLevel(levelId, false);
@@ -208,6 +210,9 @@ export class HostSimulationRunner {
 
   step(deltaSeconds: number): boolean {
     if (!this.ready || !this.simulation) return false;
+    if (this.phase === 'LOBBY' || this.phase === 'COUNTDOWN' || this.phase === 'CAMPAIGN_COMPLETE') {
+      return false;
+    }
     const fixedDt = GAME_CONFIG.simulation.fixedTimeStepSeconds;
     this.accumulator = Math.min(this.accumulator + deltaSeconds, 0.1);
     let stepped = false;

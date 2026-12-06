@@ -92,6 +92,14 @@ describe('GameRoom signaling, lobby, and relay integration', () => {
     roomB.send(CLIENT_MESSAGE.webrtcAnswer, { targetId: roomA.sessionId, sdp: { type: 'answer', sdp: 'v=0' } });
     await waitFor(() => receivedAnswerFrom === roomB.sessionId);
 
+    // Start race before relaying snapshots
+    roomA.onMessage(SERVER_EVENT.started, () => {});
+    roomB.onMessage(SERVER_EVENT.started, () => {});
+    roomC.onMessage(SERVER_EVENT.started, () => {});
+    roomC.onMessage(SERVER_EVENT.relaySnapshot, () => {});
+    roomA.send(CLIENT_MESSAGE.start, { force: true });
+    await waitFor(() => roomA.state.phase === 'RACING');
+
     // Relay fallback: Guest B -> Host A input, Host A -> Guest B/C snapshot
     let hostReceivedInputSeq = 0;
     let guestReceivedSnapshotTick = 0;

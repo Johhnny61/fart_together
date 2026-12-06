@@ -596,6 +596,7 @@ export class NetworkClient {
 
   private pushHostSnapshot(forceRoomSync: boolean): void {
     if (!this.room || !this.hostRunner?.isReady) return;
+    if (this.hostRunner.currentPhase === 'LOBBY' || this.hostRunner.currentPhase === 'COUNTDOWN') return;
     const snapshot = this.hostRunner.getSnapshot();
     const otherIds = this.getPlayersMeta()
       .map((p) => p.id)

@@ -209,7 +209,9 @@ export class GameRoom extends Room<{ state: GameState }> {
 
   private applyHostSnapshotSummary(snapshot: NetworkWorldSnapshot): void {
     if (!snapshot || typeof snapshot !== 'object') return;
-    if (snapshot.phase) this.state.phase = snapshot.phase;
+    if (snapshot.phase && this.state.phase !== 'LOBBY' && this.state.phase !== 'COUNTDOWN') {
+      this.state.phase = snapshot.phase;
+    }
     if (snapshot.levelId && snapshot.levelId !== this.state.levelId) {
       this.applyLevelMetadata(snapshot.levelId);
     }
@@ -328,7 +330,7 @@ export class GameRoom extends Room<{ state: GameState }> {
 
   private startGame(command: StartGameCommand = {}): void {
     if (this.state.phase !== 'LOBBY' || this.state.players.size === 0) return;
-    if (!command.force) {
+    if (!command.force && this.state.players.size > 1) {
       let allReady = true;
       this.state.players.forEach((p) => {
         if (!p.ready) allReady = false;
