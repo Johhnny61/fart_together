@@ -192,6 +192,8 @@ export class SceneManager {
         this.inputAccumulator -= fixedDt;
       }
 
+      this.networkClient.stepHost(deltaSeconds);
+
       const sampled = this.networkClient.sampleState(performance.now());
       if (sampled) {
         this.raft.setAuthoritativePose(

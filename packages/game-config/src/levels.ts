@@ -35,7 +35,7 @@ export const LEVELS: readonly LevelConfig[] = [
       { id: 'cs-mine-2', type: 'patrol_mine', position: { x: 126, y: 4.3, z: -4 }, radius: 1.15, driftAxis: { x: -0.5, z: 0.86 }, driftAmplitude: 2.3, driftSpeed: 2.2, phaseOffset: 1.5 },
       { id: 'cs-wspike-2', type: 'wall_spikes', position: { x: 158, y: 6.7, z: 17.0 }, length: 14 },
       { id: 'cs-doors-1', type: 'timed_doors', position: { x: 154, y: 6.8, z: 12 }, width: 1.3, height: 3.2, depth: 10, openGap: 6.8, cycleSeconds: 3.4 },
-      { id: 'cs-boost-1', type: 'booster', position: { x: 175, y: 8.2, z: 12 }, size: { width: 14, height: 0.4, depth: 6 }, direction: { x: 1, z: 0 }, impulse: 180 },
+      { id: 'cs-boost-1', type: 'booster', position: { x: 175, y: 8.2, z: 12 }, size: { width: 14, height: 0.4, depth: 6 }, direction: { x: 1, z: 0 }, impulse: 115 },
       { id: 'cs-hammer-2', type: 'pendulum_hammer', position: { x: 210, y: 10.2, z: 12 }, rotationY: Math.PI / 2, length: 4.4, hammerRadius: 1.3, maxAngleRad: 0.88, frequencyHz: 0.58, lethal: true }
     ],
     difficulty: { level: 1, label: 'easy', hazardSpeedMultiplier: 1.0, respawnDelayMs: 1200 }
@@ -60,8 +60,8 @@ export const LEVELS: readonly LevelConfig[] = [
       { x: 242, y: 7, z: 0, width: 10, edgeType: 'walled' }
     ],
     checkpoints: [
-      { id: 'sb-cp-1', position: { x: 36, y: 23.4, z: -2 }, radius: 3.5 },
-      { id: 'sb-cp-2', position: { x: 110, y: 18.8, z: 12 }, radius: 3.5 },
+      { id: 'sb-cp-1', position: { x: 36, y: 24.2, z: -2 }, radius: 3.5 },
+      { id: 'sb-cp-2', position: { x: 110, y: 19.9, z: 12 }, radius: 3.5 },
       { id: 'sb-cp-3', position: { x: 208, y: 7.4, z: 0 }, radius: 3.5 }
     ],
     finishZone: { position: { x: 237, y: 7.78, z: 0 }, width: 6, depth: 9, radius: 4.0 },
@@ -73,7 +73,7 @@ export const LEVELS: readonly LevelConfig[] = [
       { id: 'sb-hammer-1', type: 'pendulum_hammer', position: { x: 96, y: 24.6, z: 7 }, rotationY: Math.PI / 2, length: 4.5, hammerRadius: 1.35, maxAngleRad: 0.9, frequencyHz: 0.56, lethal: true },
       { id: 'sb-wspike-2', type: 'wall_spikes', position: { x: 150, y: 8.5, z: 16.8 }, length: 14 },
       { id: 'sb-cross-1', type: 'spinning_cross', position: { x: 164, y: 4.4, z: 12 }, armLength: 8.5, armThickness: 0.85, height: 1.5, angularSpeed: 1.65, lethal: true },
-      { id: 'sb-boost-1', type: 'booster', position: { x: 185, y: 7.4, z: 2.8 }, rotationY: 0.25, size: { width: 14, height: 0.4, depth: 6 }, direction: { x: 0.97, z: -0.25 }, impulse: 185 },
+      { id: 'sb-boost-1', type: 'booster', position: { x: 185, y: 7.4, z: 2.8 }, rotationY: 0.25, size: { width: 14, height: 0.4, depth: 6 }, direction: { x: 0.97, z: -0.25 }, impulse: 138 },
       { id: 'sb-hammer-2', type: 'pendulum_hammer', position: { x: 222, y: 11.8, z: 0 }, rotationY: Math.PI / 2, length: 4.5, hammerRadius: 1.3, maxAngleRad: 0.92, frequencyHz: 0.58, phaseOffset: 1.1, lethal: true }
     ],
     difficulty: { level: 2, label: 'medium', hazardSpeedMultiplier: 1.15, respawnDelayMs: 1200 }
@@ -111,7 +111,7 @@ export const LEVELS: readonly LevelConfig[] = [
       { id: 'pr-mine-1', type: 'patrol_mine', position: { x: 108, y: 2.3, z: 0 }, radius: 1.2, driftAxis: { x: -0.5, z: 0.86 }, driftAmplitude: 2.6, driftSpeed: 2.1 },
       { id: 'pr-mine-2', type: 'patrol_mine', position: { x: 146, y: 2.3, z: 2 }, radius: 1.2, driftAxis: { x: 0.45, z: 0.89 }, driftAmplitude: 2.4, driftSpeed: 2.25, phaseOffset: 1.4 },
       { id: 'pr-cross-2', type: 'spinning_cross', position: { x: 190, y: 5.5, z: -2 }, armLength: 8.5, armThickness: 0.85, height: 1.5, angularSpeed: -1.8, lethal: true },
-      { id: 'pr-boost-1', type: 'booster', position: { x: 209, y: 7.4, z: 0 }, size: { width: 14, height: 0.4, depth: 6 }, direction: { x: 1, z: 0 }, impulse: 185 },
+      { id: 'pr-boost-1', type: 'booster', position: { x: 209, y: 7.4, z: 0 }, size: { width: 14, height: 0.4, depth: 6 }, direction: { x: 1, z: 0 }, impulse: 138 },
       { id: 'pr-hammer-1', type: 'pendulum_hammer', position: { x: 244, y: 11.2, z: 0 }, rotationY: Math.PI / 2, length: 4.5, hammerRadius: 1.3, maxAngleRad: 0.9, frequencyHz: 0.6, lethal: true }
     ],
     difficulty: { level: 3, label: 'medium', hazardSpeedMultiplier: 1.2, respawnDelayMs: 1300 }
@@ -147,7 +147,7 @@ export const LEVELS: readonly LevelConfig[] = [
       { id: 'wl-wspike-1', type: 'wall_spikes', position: { x: 152, y: 11.0, z: -11.5 }, rotationY: 0.26, length: 16 },
       { id: 'wl-hammer-1', type: 'pendulum_hammer', position: { x: 174, y: 6.8, z: -12 }, rotationY: Math.PI / 2, length: 4.5, hammerRadius: 1.35, maxAngleRad: 0.92, frequencyHz: 0.6, lethal: true },
       { id: 'wl-mine-1', type: 'patrol_mine', position: { x: 194, y: 2.3, z: 2 }, radius: 1.2, driftAxis: { x: -0.5, z: 0.86 }, driftAmplitude: 2.3, driftSpeed: 2.2 },
-      { id: 'wl-boost-1', type: 'booster', position: { x: 208, y: 3.4, z: 7.2 }, rotationY: 0.12, size: { width: 14, height: 0.4, depth: 6 }, direction: { x: 0.99, z: -0.12 }, impulse: 190 },
+      { id: 'wl-boost-1', type: 'booster', position: { x: 208, y: 3.4, z: 7.2 }, rotationY: 0.12, size: { width: 14, height: 0.4, depth: 6 }, direction: { x: 0.99, z: -0.12 }, impulse: 140 },
       { id: 'wl-mine-2', type: 'patrol_mine', position: { x: 244, y: 2.8, z: 6 }, radius: 1.25, driftAxis: { x: 0, z: 1 }, driftAmplitude: 3.2, driftSpeed: 2.3 },
       { id: 'wl-wspike-2', type: 'wall_spikes', position: { x: 252, y: 3.1, z: 10.8 }, length: 14 }
     ],
@@ -175,7 +175,7 @@ export const LEVELS: readonly LevelConfig[] = [
     ],
     checkpoints: [
       { id: 'tg-cp-1', position: { x: 82, y: 19.6, z: -12 }, radius: 3.5 },
-      { id: 'tg-cp-2', position: { x: 164, y: 16.2, z: 4 }, radius: 3.5 },
+      { id: 'tg-cp-2', position: { x: 164, y: 17.3, z: 4 }, radius: 3.5 },
       { id: 'tg-cp-3', position: { x: 290, y: 3.0, z: 4 }, radius: 3.5 }
     ],
     finishZone: { position: { x: 321, y: 3.58, z: 4 }, width: 6, depth: 9, radius: 4.0 },
@@ -188,7 +188,7 @@ export const LEVELS: readonly LevelConfig[] = [
       { id: 'tg-arena-1', type: 'whirlpool_button_arena', position: { x: 190, y: 16.1, z: 4 }, radius: 11.5, pullForce: 28, spinForce: -48, buttonRadius: 2.3, targetDoorId: 'tg-doors-1', openDurationSeconds: 14 },
       { id: 'tg-doors-1', type: 'timed_doors', position: { x: 220, y: 11.2, z: -4 }, rotationY: -0.28, width: 1.4, height: 3.4, depth: 11.5, openGap: 8.2, openDurationSeconds: 14 },
       { id: 'tg-hammer-1', type: 'pendulum_hammer', position: { x: 238, y: 6.8, z: -10 }, rotationY: Math.PI / 2, length: 4.5, hammerRadius: 1.35, maxAngleRad: 0.92, frequencyHz: 0.62, lethal: true },
-      { id: 'tg-boost-1', type: 'booster', position: { x: 267, y: 2.4, z: 4 }, size: { width: 14, height: 0.4, depth: 6 }, direction: { x: 1, z: 0 }, impulse: 195 },
+      { id: 'tg-boost-1', type: 'booster', position: { x: 267, y: 2.4, z: 4 }, size: { width: 14, height: 0.4, depth: 6 }, direction: { x: 1, z: 0 }, impulse: 142 },
       { id: 'tg-mine-1', type: 'patrol_mine', position: { x: 298, y: 3.0, z: 4 }, radius: 1.25, driftAxis: { x: 0, z: 1 }, driftAmplitude: 2.3, driftSpeed: 2.35 },
       { id: 'tg-hammer-2', type: 'pendulum_hammer', position: { x: 312, y: 7.6, z: 4 }, rotationY: Math.PI / 2, length: 4.6, hammerRadius: 1.35, maxAngleRad: 0.95, frequencyHz: 0.64, phaseOffset: 1.1, lethal: true }
     ],

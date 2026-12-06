@@ -1,6 +1,5 @@
 import { Server } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
-import RAPIER from '@dimforge/rapier3d-compat';
 import { createServer, type Server as HttpServer } from 'node:http';
 import { PROTOCOL_VERSION, type ServerHealth } from '@fart-together/shared';
 import { GameRoom } from './rooms/GameRoom.js';
@@ -13,11 +12,7 @@ export interface FartServer {
   stop(): Promise<void>;
 }
 
-let rapierReady: Promise<void> | undefined;
-
 export async function createFartServer(): Promise<FartServer> {
-  rapierReady ??= RAPIER.init();
-  await rapierReady;
   const httpServer = createServer();
   const gameServer = new Server({
     transport: new WebSocketTransport({ server: httpServer }),

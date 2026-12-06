@@ -121,6 +121,7 @@ export class CharacterManager {
         this.characters.set(player.id, visual);
         if (this.modelProvider) void visual.replaceModel(this.modelProvider);
       }
+      visual.setColor(player.color);
       visual.setHat(player.hat ?? 'none');
       visual.setDead(player.status === 'dead');
       visual.root.setEnabled(player.status !== 'disconnected');

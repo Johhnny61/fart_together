@@ -10,7 +10,7 @@ import {
   Vector3
 } from '@babylonjs/core';
 import type { HippoHat } from '@fart-together/shared';
-import { CHARACTER_PALETTE, type CharacterConfig } from './CharacterConfig';
+import { CHARACTER_PALETTE, type CharacterColor, type CharacterConfig } from './CharacterConfig';
 import {
   calculateCharacterPosition,
   calculateGasSpawnPosition,
@@ -54,6 +54,7 @@ export class CharacterVisual {
   private rightFootNode?: Mesh;
   private readonly earNodes: Mesh[] = [];
   private model?: CharacterModelInstance;
+  private bodyMaterial?: StandardMaterial;
   private moving = false;
   private hatNode?: TransformNode;
   private currentHat: HippoHat = 'none';
@@ -122,6 +123,14 @@ export class CharacterVisual {
 
   setSuperBoost(active: boolean): void {
     this.superBoost = active;
+  }
+
+  setColor(color: CharacterColor): void {
+    if (this.config.color === color) return;
+    this.config.color = color;
+    if (this.bodyMaterial) {
+      this.bodyMaterial.diffuseColor = Color3.FromHexString(CHARACTER_PALETTE[color]);
+    }
   }
 
   setHat(hat: HippoHat): void {
@@ -356,6 +365,7 @@ export class CharacterVisual {
       CHARACTER_PALETTE[this.config.color],
       '#fef6e2'
     );
+    this.bodyMaterial = bodyMaterial;
     const darkMaterial = this.createMaterial('dark', '#1e2c3f', '#ffffff');
     const bellyMaterial = this.createMaterial('belly', '#ffd7ba', '#ffffff');
     const whiteMaterial = this.createMaterial('eye-white', '#ffffff', '#ffffff');

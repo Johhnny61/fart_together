@@ -15,6 +15,7 @@
     "test": "vitest run --exclude '**/dist/**'"
   },
   "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.19.3",
     "@fart-together/shared": "workspace:*"
   },
   "devDependencies": {

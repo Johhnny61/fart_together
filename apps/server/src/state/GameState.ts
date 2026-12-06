@@ -1,5 +1,5 @@
 import { schema, t, type SchemaType } from '@colyseus/schema';
-import type { HippoHat, ObstacleType, PlayerColor, PlayerStatus, RoomPhase } from '@fart-together/shared';
+import type { HippoHat, ObstacleType, PlayerColor, PlayerStatus, RoomPhase, StartSide } from '@fart-together/shared';
 
 /** Schema builder avoids legacy TypeScript decorator emit and keeps wire types explicit. */
 export const Vec3State = schema({
@@ -20,8 +20,9 @@ export type RaftState = SchemaType<typeof RaftState>;
 export const PlayerState = schema({
   id: t.string().default(''),
   nickname: t.string().default(''),
-  color: t.string<PlayerColor>().default('red'),
+  color: t.string<PlayerColor>().default('brown'),
   hat: t.string<HippoHat>().default('none'),
+  startSide: t.string<StartSide>().default('back'),
   slotIndex: t.number().default(0),
   orbitAngle: t.number().default(0),
   gasActive: t.boolean().default(false),
@@ -44,6 +45,7 @@ export const ObstacleState = schema({
 export type ObstacleState = SchemaType<typeof ObstacleState>;
 
 export const GameState = schema({
+  hostId: t.string().default(''),
   phase: t.string<RoomPhase>().default('LOBBY'),
   levelId: t.string().default('canyon-start'),
   currentLevelIndex: t.number().default(0),

@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GAME_CONFIG, getLevelById } from '@fart-together/game-config';
-import { PROTOCOL_VERSION, SERVER_EVENT, type HippoHat, type MedalTier } from '@fart-together/shared';
+import {
+  PROTOCOL_VERSION,
+  SERVER_EVENT,
+  type HippoHat,
+  type MedalTier,
+  type PlayerColor,
+  type StartSide
+} from '@fart-together/shared';
 import { AudioManager, type AudioVolumeSettings } from './game/audio/AudioManager';
 import { EngineManager } from './game/EngineManager';
 import { InputManager } from './game/input/InputManager';
@@ -32,6 +39,7 @@ function GameShell() {
   const setLastEvent = useGameStore((s) => s.setLastEvent);
   const setGasEnergy = useGameStore((s) => s.setGasEnergy);
   const setPingMs = useGameStore((s) => s.setPingMs);
+  const setTransportMode = useGameStore((s) => s.setTransportMode);
   const setErrorMessage = useGameStore((s) => s.setErrorMessage);
   const setModal = useGameStore((s) => s.setModal);
   const setAudioSettings = useGameStore((s) => s.setAudioSettings);
@@ -60,6 +68,7 @@ function GameShell() {
         if (status === 'disconnected') setPingMs(null);
       },
       onPingChange: (pingMs) => setPingMs(pingMs),
+      onTransportModeChange: (mode) => setTransportMode(mode),
       onRoomChange: (info) => {
         const lvl = getLevelById(info.levelId);
         const startX = lvl.startPosition.x;
@@ -105,6 +114,13 @@ function GameShell() {
       if (event.code === 'Escape' && useGameStore.getState().screen === 'playing') {
         const currentModal = useGameStore.getState().modal;
         setModal(currentModal === 'pause' ? 'none' : 'pause');
+      } else if (
+        event.code === 'KeyR' &&
+        !event.repeat &&
+        useGameStore.getState().screen === 'playing' &&
+        useGameStore.getState().phase === 'RACING'
+      ) {
+        networkRef.current?.sendRespawnCheckpoint();
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -180,29 +196,29 @@ function GameShell() {
       input.dispose();
       engineManager.dispose();
     };
-  }, [setConnectionStatus, setErrorMessage, setGasEnergy, setLastEvent, setModal, setPingMs, setRoomSnapshot, setSceneReady]);
+  }, [setConnectionStatus, setErrorMessage, setGasEnergy, setLastEvent, setModal, setPingMs, setRoomSnapshot, setSceneReady, setTransportMode]);
 
   const actions: UiActions = useMemo(
     () => ({
       onQuickPlay: () => {
         setErrorMessage('');
-        const { nickname, hat } = useGameStore.getState();
-        void networkRef.current?.connect({ nickname, hat }).catch((err) => {
+        const { nickname, hat, hippoColor, startSide } = useGameStore.getState();
+        void networkRef.current?.connect({ nickname, hat, color: hippoColor, startSide }).catch((err) => {
           setErrorMessage(err instanceof Error ? err.message : 'Unable to connect to server.');
         });
       },
       onCreateRoom: () => {
         setErrorMessage('');
-        const { nickname, hat } = useGameStore.getState();
-        void networkRef.current?.connect({ nickname, hat }).catch((err) => {
+        const { nickname, hat, hippoColor, startSide } = useGameStore.getState();
+        void networkRef.current?.connect({ nickname, hat, color: hippoColor, startSide }).catch((err) => {
           setErrorMessage(err instanceof Error ? err.message : 'Unable to create room.');
         });
       },
       onJoinRoom: (roomId: string) => {
         setErrorMessage('');
-        const { nickname, hat } = useGameStore.getState();
+        const { nickname, hat, hippoColor, startSide } = useGameStore.getState();
         void networkRef.current
-          ?.connect({ roomId, nickname, hat })
+          ?.connect({ roomId, nickname, hat, color: hippoColor, startSide })
           .then(() => setModal('none'))
           .catch((err) => {
             setErrorMessage(err instanceof Error ? err.message : 'Room not found.');
@@ -211,6 +227,22 @@ function GameShell() {
       onSelectHat: (hat: HippoHat) => {
         useGameStore.getState().setHat(hat);
         networkRef.current?.sendSelectHat(hat);
+      },
+      onSelectSide: (startSide: StartSide) => {
+        useGameStore.getState().setStartSide(startSide);
+        networkRef.current?.sendSelectSide(startSide);
+      },
+      onSelectColor: (color: PlayerColor) => {
+        useGameStore.getState().setHippoColor(color);
+        networkRef.current?.sendSelectColor(color);
+      },
+      onRestartLevel: () => {
+        setModal('none');
+        networkRef.current?.sendRestartLevel();
+      },
+      onRespawnCheckpoint: () => {
+        setModal('none');
+        networkRef.current?.sendRespawnCheckpoint();
       },
       onToggleReady: () => {
         const state = useGameStore.getState();

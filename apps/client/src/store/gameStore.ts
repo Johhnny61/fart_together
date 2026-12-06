@@ -1,7 +1,7 @@
 import { create } from 'zustand';
-import type { HippoHat, MedalTier, RoomPhase } from '@fart-together/shared';
+import type { HippoHat, MedalTier, PlayerColor, RoomPhase, StartSide } from '@fart-together/shared';
 import type { AudioVolumeSettings } from '../game/audio/AudioManager';
-import type { ConnectionStatus, NetworkPlayerMeta } from '../game/network/NetworkClient';
+import type { ConnectionStatus, NetworkPlayerMeta, TransportMode } from '../game/network/NetworkClient';
 import type { QualityLevel } from '../game/quality/QualityProfile';
 
 export interface LevelRecord {
@@ -36,9 +36,14 @@ interface GameStoreState {
   modal: ModalKind;
   nickname: string;
   hat: HippoHat;
+  hippoColor: PlayerColor;
+  startSide: StartSide;
   bestRecords: Record<string, LevelRecord>;
   connectionStatus: ConnectionStatus;
+  transportMode: TransportMode;
   roomId: string;
+  hostId: string;
+  isHost: boolean;
   sessionId: string;
   phase: RoomPhase;
   levelId: string;
@@ -65,10 +70,15 @@ interface GameStoreState {
   setModal: (modal: ModalKind) => void;
   setNickname: (nickname: string) => void;
   setHat: (hat: HippoHat) => void;
+  setHippoColor: (color: PlayerColor) => void;
+  setStartSide: (side: StartSide) => void;
   recordLevelCompletion: (levelId: string, elapsedMs: number, medal: MedalTier) => void;
   setConnectionStatus: (status: ConnectionStatus) => void;
+  setTransportMode: (mode: TransportMode) => void;
   setRoomSnapshot: (snapshot: {
     roomId: string;
+    hostId: string;
+    isHost: boolean;
     sessionId: string;
     phase: RoomPhase;
     levelId: string;
@@ -100,9 +110,14 @@ export const useGameStore = create<GameStoreState>((set) => ({
   modal: 'none',
   nickname: 'Hippo',
   hat: loadStoredHat(),
+  hippoColor: 'brown',
+  startSide: 'back',
   bestRecords: loadStoredRecords(),
   connectionStatus: 'disconnected',
+  transportMode: 'local',
   roomId: '',
+  hostId: '',
+  isHost: false,
   sessionId: '',
   phase: 'LOBBY',
   levelId: 'canyon-start',
@@ -140,6 +155,8 @@ export const useGameStore = create<GameStoreState>((set) => ({
     }
     set({ hat });
   },
+  setHippoColor: (hippoColor) => set({ hippoColor }),
+  setStartSide: (startSide) => set({ startSide }),
   recordLevelCompletion: (levelId, elapsedMs, medal) =>
     set((state) => {
       const prev = state.bestRecords[levelId];
@@ -160,9 +177,12 @@ export const useGameStore = create<GameStoreState>((set) => ({
       return { bestRecords: nextRecords };
     }),
   setConnectionStatus: (connectionStatus) => set({ connectionStatus }),
+  setTransportMode: (transportMode) => set({ transportMode }),
   setRoomSnapshot: (snapshot) =>
     set({
       roomId: snapshot.roomId,
+      hostId: snapshot.hostId,
+      isHost: snapshot.isHost,
       sessionId: snapshot.sessionId,
       phase: snapshot.phase,
       levelId: snapshot.levelId,
@@ -191,7 +211,10 @@ export const useGameStore = create<GameStoreState>((set) => ({
       screen: 'menu',
       modal: 'none',
       roomId: '',
+      hostId: '',
+      isHost: false,
       sessionId: '',
+      transportMode: 'local',
       phase: 'LOBBY',
       levelId: 'canyon-start',
       currentLevelIndex: 0,

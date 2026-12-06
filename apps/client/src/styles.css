@@ -302,10 +302,60 @@ h1 {
   width: 0.75rem;
 }
 
+.color-dot--brown { background: #9c6644; }
+.color-dot--pink { background: #f472b6; }
+.color-dot--cyan { background: #22d3ee; }
+.color-dot--lime { background: #84cc16; }
+.color-dot--purple { background: #a855f7; }
+.color-dot--gold { background: #eab308; }
+.color-dot--orange { background: #f97316; }
 .color-dot--red { background: #f05d58; }
 .color-dot--blue { background: #55c9f4; }
 .color-dot--green { background: #85d86d; }
 .color-dot--yellow { background: #f5ce54; }
+
+.lobby-custom-row {
+  display: grid;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.chip-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+
+.chip-btn {
+  background: rgb(255 255 255 / 10%);
+  border: 1px solid rgb(255 255 255 / 22%);
+  border-radius: 0.55rem;
+  color: #e8f5ff;
+  cursor: pointer;
+  font: 700 0.8rem/1 inherit;
+  padding: 0.45rem 0.7rem;
+}
+
+.chip-btn--active {
+  background: #ffb703;
+  border-color: #ffe28a;
+  color: #062740;
+}
+
+.color-swatch {
+  border: 2px solid rgb(255 255 255 / 35%);
+  border-radius: 999px;
+  cursor: pointer;
+  height: 1.65rem;
+  width: 1.65rem;
+}
+
+.color-swatch--active {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px #ffb703;
+  transform: scale(1.12);
+}
 
 .hud-top-right {
   align-items: center;

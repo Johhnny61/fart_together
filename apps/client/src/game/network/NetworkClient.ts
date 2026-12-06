@@ -1,11 +1,12 @@
 import { Client, type Room } from '@colyseus/sdk';
-import { GAME_CONFIG } from '@fart-together/game-config';
+import { GAME_CONFIG, LEVELS } from '@fart-together/game-config';
 import {
   CLIENT_MESSAGE,
   SERVER_EVENT,
   type GameStartedEvent,
   type HippoHat,
   type JoinGameOptions,
+  type NetworkWorldSnapshot,
   type ObstacleType,
   type PlayerColor,
   type PlayerDiedEvent,
@@ -14,10 +15,15 @@ import {
   type PlayerStatus,
   type RaceCheckpointEvent,
   type RaceFinishedEvent,
+  type RelayInputPayload,
   type RoomPhase,
-  type SharedVec3
+  type SharedVec3,
+  type StartSide,
+  type WebRTCSignalPayload
 } from '@fart-together/shared';
 import { shortestAngleDelta } from '../characters/CharacterPlacement';
+import { HostSimulationRunner } from './HostSimulationRunner';
+import { P2PTransport } from './P2PTransport';
 import {
   StateInterpolationBuffer,
   type InterpolatedObstacleState,
@@ -27,12 +33,14 @@ import {
 } from './StateInterpolationBuffer';
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
+export type TransportMode = 'local' | 'p2p' | 'relay';
 
 export interface NetworkPlayerMeta {
   id: string;
   nickname: string;
   color: PlayerColor;
   hat?: HippoHat;
+  startSide: StartSide;
   slotIndex: number;
   status: PlayerStatus;
   ready: boolean;
@@ -49,6 +57,7 @@ export interface NetworkObstacleMeta {
 }
 
 export interface ServerGameStateView {
+  hostId: string;
   phase: RoomPhase;
   levelId: string;
   currentLevelIndex: number;
@@ -76,6 +85,8 @@ export interface ServerGameStateView {
       id: string;
       nickname: string;
       color: PlayerColor;
+      hat: HippoHat;
+      startSide: StartSide;
       slotIndex: number;
       orbitAngle: number;
       gasActive: boolean;
@@ -99,28 +110,33 @@ export interface ServerGameStateView {
   >;
 }
 
+export interface RoomInfoSnapshot {
+  roomId: string;
+  hostId: string;
+  isHost: boolean;
+  phase: RoomPhase;
+  levelId: string;
+  currentLevelIndex: number;
+  totalLevels: number;
+  checkpointIndex: number;
+  countdownRemainingMs: number;
+  levelElapsedMs: number;
+  totalCampaignMs: number;
+  nextLevelCountdownMs: number;
+  raftHealth: number;
+  maxRaftHealth: number;
+  deathCount: number;
+  raftX: number;
+  sessionId: string;
+  players: NetworkPlayerMeta[];
+}
+
 export interface NetworkClientCallbacks {
   onStatusChange?: (status: ConnectionStatus) => void;
-  onRoomChange?: (info: {
-    roomId: string;
-    phase: RoomPhase;
-    levelId: string;
-    currentLevelIndex: number;
-    totalLevels: number;
-    checkpointIndex: number;
-    countdownRemainingMs: number;
-    levelElapsedMs: number;
-    totalCampaignMs: number;
-    nextLevelCountdownMs: number;
-    raftHealth: number;
-    maxRaftHealth: number;
-    deathCount: number;
-    raftX: number;
-    sessionId: string;
-    players: NetworkPlayerMeta[];
-  }) => void;
+  onRoomChange?: (info: RoomInfoSnapshot) => void;
   onGameEvent?: (event: { type: string; payload: unknown }) => void;
   onPingChange?: (pingMs: number) => void;
+  onTransportModeChange?: (mode: TransportMode) => void;
 }
 
 interface PendingInputEntry {
@@ -140,7 +156,12 @@ export class NetworkClient {
   private pingTimer?: ReturnType<typeof setInterval>;
   private disposed = false;
   private lastRoomPhase: RoomPhase = 'LOBBY';
+  private hostId = '';
   private localPredictedAngle?: number;
+  private p2p?: P2PTransport;
+  private hostRunner?: HostSimulationRunner;
+  private lastRoomSyncMs = 0;
+  private lastTransportMode: TransportMode = 'local';
 
   constructor(
     serverUrl: string,
@@ -161,15 +182,26 @@ export class NetworkClient {
     return this.room?.roomId;
   }
 
+  get isHost(): boolean {
+    return Boolean(this.room && this.hostId && this.hostId === this.room.sessionId);
+  }
+
   get phase(): RoomPhase {
+    if (this.isHost && this.hostRunner?.isReady && this.lastRoomPhase !== 'LOBBY') {
+      return this.hostRunner.currentPhase;
+    }
     return this.lastRoomPhase;
+  }
+
+  get transportMode(): TransportMode {
+    return this.lastTransportMode;
   }
 
   async connect(options: JoinGameOptions & { roomId?: string } = {}): Promise<Room<ServerGameStateView>> {
     this.setStatus('connecting');
     const room = options.roomId
-      ? await this.client.joinById<ServerGameStateView>(options.roomId, { nickname: options.nickname })
-      : await this.client.joinOrCreate<ServerGameStateView>('game', { nickname: options.nickname });
+      ? await this.client.joinById<ServerGameStateView>(options.roomId, options)
+      : await this.client.joinOrCreate<ServerGameStateView>('game', options);
 
     this.attachRoom(room);
     return room;
@@ -195,18 +227,59 @@ export class NetworkClient {
     this.room.send(CLIENT_MESSAGE.selectHat, { hat });
   }
 
+  sendSelectSide(startSide: StartSide): void {
+    if (!this.room) return;
+    this.room.send(CLIENT_MESSAGE.selectSide, { startSide });
+  }
+
+  sendSelectColor(color: PlayerColor): void {
+    if (!this.room) return;
+    this.room.send(CLIENT_MESSAGE.selectColor, { color });
+  }
+
+  sendRestartLevel(): void {
+    if (!this.room) return;
+    if (this.isHost && this.hostRunner?.isReady) {
+      this.hostRunner.restartLevel();
+      this.pushHostSnapshot(true);
+      return;
+    }
+    this.room.send(CLIENT_MESSAGE.restartLevel, {});
+  }
+
+  sendRespawnCheckpoint(): void {
+    if (!this.room) return;
+    if (this.isHost && this.hostRunner?.isReady) {
+      this.hostRunner.respawnAtCheckpoint();
+      this.pushHostSnapshot(true);
+      return;
+    }
+    this.room.send(CLIENT_MESSAGE.respawnCheckpoint, {});
+  }
+
   sendNextLevel(): void {
     if (!this.room) return;
+    if (this.isHost && this.hostRunner?.isReady) {
+      this.hostRunner.advanceToNextLevel();
+      this.pushHostSnapshot(true);
+      return;
+    }
     this.room.send(CLIENT_MESSAGE.nextLevel, {});
   }
 
   sendRestartCampaign(): void {
     if (!this.room) return;
+    if (this.isHost && this.hostRunner?.isReady) {
+      this.hostRunner.restartCampaign();
+      this.pushHostSnapshot(true);
+      return;
+    }
     this.room.send(CLIENT_MESSAGE.restartCampaign, {});
   }
 
   predictLocalOrbit(move: -1 | 0 | 1, dt: number): void {
-    if (this.lastRoomPhase === 'RACING' && this.localPredictedAngle !== undefined && move !== 0) {
+    if (this.isHost) return; // Host simulates directly at 0ms lag
+    if (this.phase === 'RACING' && this.localPredictedAngle !== undefined && move !== 0) {
       this.localPredictedAngle += move * GAME_CONFIG.character.orbitSpeedRadiansPerSecond * dt;
     }
   }
@@ -218,22 +291,45 @@ export class NetworkClient {
       gas,
       sequence: this.nextSequence++
     };
+
+    if (this.isHost && this.hostRunner?.isReady) {
+      this.hostRunner.setInput(this.room.sessionId, command);
+      return command;
+    }
+
     this.pendingInputs.push({ command, dt });
     if (this.pendingInputs.length > 120) {
       this.pendingInputs.shift();
     }
-    this.room.send(CLIENT_MESSAGE.input, command);
+
+    const sentP2P = this.hostId ? this.p2p?.sendInputToHost(this.hostId, command) : false;
+    if (!sentP2P) {
+      this.room.send(CLIENT_MESSAGE.relayInput, command);
+    }
     return command;
   }
 
+  /** Called every render frame by SceneManager; steps Host Rapier3D physics at 50 Hz and broadcasts snapshots. */
+  stepHost(deltaSeconds: number): void {
+    if (!this.isHost || !this.hostRunner?.isReady || !this.room) return;
+    const stepped = this.hostRunner.step(deltaSeconds);
+    if (stepped) {
+      this.pushHostSnapshot(false);
+    }
+  }
+
   sampleState(nowMs = performance.now(), interpolationDelayMs = 65): SampledWorldState | undefined {
+    if (this.isHost && this.hostRunner?.isReady && this.phase !== 'LOBBY') {
+      return this.hostRunner.getSampledWorldState();
+    }
+
     const sampled = this.buffer.sample(nowMs, interpolationDelayMs);
     if (!sampled || !this.room) return sampled;
 
     const localPlayer = sampled.players.get(this.room.sessionId);
     if (localPlayer && localPlayer.status === 'connected') {
       this.pruneAcknowledgedInputs(localPlayer.lastProcessedInputSequence);
-      if (this.localPredictedAngle === undefined || this.lastRoomPhase !== 'RACING') {
+      if (this.localPredictedAngle === undefined || this.phase !== 'RACING') {
         this.localPredictedAngle = localPlayer.orbitAngle;
       } else {
         const diff = shortestAngleDelta(this.localPredictedAngle, localPlayer.orbitAngle);
@@ -260,7 +356,8 @@ export class NetworkClient {
         id: player.id,
         nickname: player.nickname,
         color: player.color,
-        hat: (player as { hat?: HippoHat }).hat ?? 'none',
+        hat: player.hat ?? 'none',
+        startSide: player.startSide ?? 'back',
         slotIndex: player.slotIndex,
         status: player.status,
         ready: Boolean(player.ready),
@@ -274,8 +371,13 @@ export class NetworkClient {
     this.clearReconnectTimer();
     this.clearPingTimer();
     this.reconnectionToken = undefined;
+    this.p2p?.dispose();
+    this.p2p = undefined;
+    this.hostRunner?.dispose();
+    this.hostRunner = undefined;
     const room = this.room;
     this.room = undefined;
+    this.hostId = '';
     this.buffer.clear();
     this.pendingInputs.length = 0;
     this.setStatus('disconnected');
@@ -294,29 +396,108 @@ export class NetworkClient {
     this.reconnectionToken = room.reconnectionToken;
     this.setStatus('connected');
 
+    this.p2p?.dispose();
+    this.p2p = new P2PTransport(
+      {
+        sendOffer: (targetId, sdp) => room.send(CLIENT_MESSAGE.webrtcOffer, { targetId, sdp }),
+        sendAnswer: (targetId, sdp) => room.send(CLIENT_MESSAGE.webrtcAnswer, { targetId, sdp }),
+        sendIce: (targetId, candidate) => room.send(CLIENT_MESSAGE.webrtcIce, { targetId, candidate })
+      },
+      {
+        onSnapshot: (snapshot) => {
+          if (!this.isHost) {
+            this.applyIncomingNetworkSnapshot(snapshot);
+          }
+        },
+        onRemoteInput: (fromId, command) => {
+          if (this.isHost) {
+            this.hostRunner?.setInput(fromId, command);
+          }
+        },
+        onEvent: (type, payload) => {
+          if (!this.isHost) {
+            this.callbacks.onGameEvent?.({ type, payload });
+          }
+        },
+        onPong: (sentAt) => {
+          const rtt = Math.max(0, Math.round(performance.now() - sentAt));
+          this.callbacks.onPingChange?.(rtt);
+        },
+        onTransportStateChange: () => {
+          this.updateTransportMode();
+        }
+      }
+    );
+
     room.onStateChange((state) => {
+      this.hostId = state.hostId ?? '';
       this.lastRoomPhase = state.phase ?? 'LOBBY';
-      this.pushSnapshot(state);
-      this.callbacks.onRoomChange?.({
-        roomId: room.roomId,
-        phase: this.lastRoomPhase,
-        levelId: state.levelId ?? 'canyon-start',
-        currentLevelIndex: state.currentLevelIndex ?? 0,
-        totalLevels: state.totalLevels ?? 5,
-        checkpointIndex: state.checkpointIndex ?? 0,
-        countdownRemainingMs: state.countdownRemainingMs ?? 0,
-        levelElapsedMs: state.levelElapsedMs ?? 0,
-        totalCampaignMs: state.totalCampaignMs ?? 0,
-        nextLevelCountdownMs: state.nextLevelCountdownMs ?? 0,
-        raftHealth: state.raftHealth ?? 4,
-        maxRaftHealth: state.maxRaftHealth ?? 4,
-        deathCount: state.deathCount ?? 0,
-        raftX: state.raft?.position?.x ?? 0,
-        sessionId: room.sessionId,
-        players: this.getPlayersMeta()
-      });
+
+      const playersMeta = this.getPlayersMeta();
+      const peerIds = playersMeta.map((p) => p.id);
+
+      if (this.isHost) {
+        this.ensureHostRunner(state);
+        this.p2p?.syncHostPeers(room.sessionId, peerIds);
+      } else {
+        this.p2p?.keepOnlyPeer(this.hostId || undefined);
+        // If we are no longer host (shouldn't happen) or waiting on lobby/relay
+        this.pushColyseusFallbackSnapshot(state);
+      }
+
+      this.updateTransportMode();
+      this.emitRoomInfoFromColyseus(room, state, playersMeta);
     });
 
+    // WebRTC signaling handlers
+    room.onMessage(SERVER_EVENT.webrtcOffer, (payload: WebRTCSignalPayload) => {
+      if (payload.fromId && payload.sdp) {
+        void this.p2p?.handleOffer(payload.fromId, payload.sdp as RTCSessionDescriptionInit);
+      }
+    });
+    room.onMessage(SERVER_EVENT.webrtcAnswer, (payload: WebRTCSignalPayload) => {
+      if (payload.fromId && payload.sdp) {
+        void this.p2p?.handleAnswer(payload.fromId, payload.sdp as RTCSessionDescriptionInit);
+      }
+    });
+    room.onMessage(SERVER_EVENT.webrtcIce, (payload: WebRTCSignalPayload) => {
+      if (payload.fromId && payload.candidate) {
+        void this.p2p?.handleIce(payload.fromId, payload.candidate as RTCIceCandidateInit);
+      }
+    });
+
+    // Relay fallback handlers
+    room.onMessage(SERVER_EVENT.relayInput, (payload: RelayInputPayload) => {
+      if (this.isHost && payload?.fromId && payload?.command) {
+        this.hostRunner?.setInput(payload.fromId, payload.command);
+      }
+    });
+    room.onMessage(SERVER_EVENT.relaySnapshot, (snapshot: NetworkWorldSnapshot) => {
+      if (!this.isHost) {
+        this.applyIncomingNetworkSnapshot(snapshot);
+      }
+    });
+    room.onMessage(SERVER_EVENT.relayEvent, (evt: { type: string; payload: unknown }) => {
+      if (!this.isHost && evt?.type) {
+        this.callbacks.onGameEvent?.(evt);
+      }
+    });
+
+    // Host-directed lifecycle messages forwarded from Guests via GameRoom
+    room.onMessage(CLIENT_MESSAGE.restartLevel, () => {
+      if (this.isHost) this.sendRestartLevel();
+    });
+    room.onMessage(CLIENT_MESSAGE.respawnCheckpoint, () => {
+      if (this.isHost) this.sendRespawnCheckpoint();
+    });
+    room.onMessage(CLIENT_MESSAGE.nextLevel, () => {
+      if (this.isHost) this.sendNextLevel();
+    });
+    room.onMessage(CLIENT_MESSAGE.restartCampaign, () => {
+      if (this.isHost) this.sendRestartCampaign();
+    });
+
+    // Standard server events
     room.onMessage(SERVER_EVENT.started, (payload: GameStartedEvent) => {
       this.callbacks.onGameEvent?.({ type: SERVER_EVENT.started, payload });
     });
@@ -332,6 +513,9 @@ export class NetworkClient {
     room.onMessage(SERVER_EVENT.finished, (payload: RaceFinishedEvent) => {
       this.callbacks.onGameEvent?.({ type: SERVER_EVENT.finished, payload });
     });
+    room.onMessage(SERVER_EVENT.restarted, (payload: unknown) => {
+      this.callbacks.onGameEvent?.({ type: SERVER_EVENT.restarted, payload });
+    });
     room.onMessage(SERVER_EVENT.pong, (payload: { sentAt?: number }) => {
       if (typeof payload?.sentAt === 'number') {
         const rtt = Math.max(0, Math.round(performance.now() - payload.sentAt));
@@ -341,7 +525,16 @@ export class NetworkClient {
 
     this.clearPingTimer();
     const sendPing = () => {
-      if (this.room === room && this.status === 'connected') {
+      if (this.room !== room || this.status !== 'connected') return;
+      if (this.isHost && this.lastTransportMode === 'local') {
+        this.callbacks.onPingChange?.(0);
+        return;
+      }
+      const sentP2P =
+        !this.isHost && this.hostId
+          ? this.p2p?.sendPingToHost(this.hostId, performance.now())
+          : false;
+      if (!sentP2P) {
         room.send(CLIENT_MESSAGE.ping, { sentAt: performance.now() });
       }
     };
@@ -351,7 +544,6 @@ export class NetworkClient {
     room.onLeave((code) => {
       this.clearPingTimer();
       if (this.disposed) return;
-      // Code 1000 = normal consented leave
       if (code !== 1000 && this.reconnectionToken) {
         this.scheduleReconnect(0);
       } else {
@@ -360,54 +552,239 @@ export class NetworkClient {
     });
   }
 
-  private pushSnapshot(state: ServerGameStateView): void {
-    const players = new Map<string, InterpolatedPlayerState>();
-    state.players?.forEach((player, id) => {
-      players.set(id, {
-        id: player.id,
-        orbitAngle: player.orbitAngle,
-        gasActive: player.gasActive,
-        status: player.status,
-        lastProcessedInputSequence: player.lastProcessedInputSequence
+  private ensureHostRunner(state: ServerGameStateView): void {
+    if (!this.hostRunner) {
+      this.hostRunner = new HostSimulationRunner({
+        onEvent: (type, payload) => {
+          this.callbacks.onGameEvent?.({ type, payload });
+          if (!this.room) return;
+          const otherIds = this.getPlayersMeta()
+            .map((p) => p.id)
+            .filter((id) => id !== this.room!.sessionId);
+          const needsRelay = this.p2p?.broadcastEvent(type, payload, otherIds) ?? true;
+          if (needsRelay && otherIds.length > 0) {
+            this.room.send(CLIENT_MESSAGE.relayEvent, { type, payload });
+          }
+          this.room.send(CLIENT_MESSAGE.hostEvent, { type, payload });
+        }
       });
-    });
+      void this.hostRunner.init(state.levelId ?? 'canyon-start').then(() => {
+        if (!this.room?.state) return;
+        this.hostRunner?.syncRoomMeta(
+          this.room.state.phase ?? 'LOBBY',
+          this.room.state.levelId ?? 'canyon-start',
+          this.getPlayersMeta()
+        );
+      });
+    }
+
+    if (this.hostRunner.isReady) {
+      this.hostRunner.syncRoomMeta(
+        state.phase ?? 'LOBBY',
+        state.levelId ?? 'canyon-start',
+        this.getPlayersMeta(),
+        {
+          checkpointIndex: state.checkpointIndex,
+          deathCount: state.deathCount,
+          raftHealth: state.raftHealth,
+          levelElapsedMs: state.levelElapsedMs,
+          totalCampaignMs: state.totalCampaignMs
+        }
+      );
+    }
+  }
+
+  private pushHostSnapshot(forceRoomSync: boolean): void {
+    if (!this.room || !this.hostRunner?.isReady) return;
+    const snapshot = this.hostRunner.getSnapshot();
+    const otherIds = this.getPlayersMeta()
+      .map((p) => p.id)
+      .filter((id) => id !== this.room!.sessionId);
+
+    if (otherIds.length > 0) {
+      const needsRelay = this.p2p?.broadcastState(snapshot, otherIds) ?? true;
+      if (needsRelay) {
+        this.room.send(CLIENT_MESSAGE.relaySnapshot, snapshot);
+      }
+    }
+
+    const now = performance.now();
+    if (forceRoomSync || now - this.lastRoomSyncMs >= 150) {
+      this.lastRoomSyncMs = now;
+      this.room.send(CLIENT_MESSAGE.hostSnapshot, snapshot);
+      const lvlIdx = LEVELS.findIndex((l) => l.id === snapshot.levelId);
+      this.callbacks.onRoomChange?.({
+        roomId: this.room.roomId,
+        hostId: this.hostId,
+        isHost: true,
+        phase: snapshot.phase,
+        levelId: snapshot.levelId,
+        currentLevelIndex: lvlIdx >= 0 ? lvlIdx : 0,
+        totalLevels: LEVELS.length,
+        checkpointIndex: snapshot.checkpointIndex,
+        countdownRemainingMs: snapshot.countdownRemainingMs,
+        levelElapsedMs: snapshot.levelElapsedMs,
+        totalCampaignMs: snapshot.totalCampaignMs,
+        nextLevelCountdownMs: snapshot.nextLevelCountdownMs,
+        raftHealth: snapshot.raftHealth,
+        maxRaftHealth: snapshot.maxRaftHealth,
+        deathCount: snapshot.deathCount,
+        raftX: snapshot.raft.position.x,
+        sessionId: this.room.sessionId,
+        players: this.getPlayersMeta()
+      });
+    }
+  }
+
+  private applyIncomingNetworkSnapshot(snapshot: NetworkWorldSnapshot): void {
+    if (!snapshot || !this.room) return;
+    this.lastRoomPhase = snapshot.phase;
+
+    const players = new Map<string, InterpolatedPlayerState>();
+    for (const p of snapshot.players) {
+      players.set(p.id, {
+        id: p.id,
+        orbitAngle: p.orbitAngle,
+        gasActive: p.gasActive,
+        status: p.status,
+        lastProcessedInputSequence: p.lastProcessedInputSequence
+      });
+    }
 
     const obstacles = new Map<string, InterpolatedObstacleState>();
-    state.obstacles?.forEach((obstacle, id) => {
-      obstacles.set(id, {
-        id: obstacle.id,
-        position: {
-          x: obstacle.position?.x ?? 0,
-          y: obstacle.position?.y ?? 0,
-          z: obstacle.position?.z ?? 0
-        },
-        rotationY: obstacle.rotationY ?? 0,
-        openProgress: obstacle.openProgress ?? 0,
-        active: obstacle.active ?? true
+    for (const o of snapshot.obstacles) {
+      obstacles.set(o.id, {
+        id: o.id,
+        position: o.position,
+        rotationY: o.rotationY,
+        openProgress: o.openProgress,
+        active: o.active
       });
-    });
+    }
 
-    const frame: SnapshotFrame = {
+    this.buffer.push({
       receivedAtMs: performance.now(),
-      serverTick: state.tick ?? 0,
-      raft: {
-        position: {
-          x: state.raft?.position?.x ?? 0,
-          y: state.raft?.position?.y ?? 0.78,
-          z: state.raft?.position?.z ?? 0
-        },
-        linearVelocity: {
-          x: state.raft?.linearVelocity?.x ?? 0,
-          y: state.raft?.linearVelocity?.y ?? 0,
-          z: state.raft?.linearVelocity?.z ?? 0
-        },
-        rotationY: state.raft?.rotationY ?? 0,
-        angularVelocityY: state.raft?.angularVelocityY ?? 0
-      },
+      serverTick: snapshot.tick,
+      raft: snapshot.raft,
       players,
       obstacles
-    };
-    this.buffer.push(frame);
+    });
+
+    const now = performance.now();
+    if (now - this.lastRoomSyncMs >= 100) {
+      this.lastRoomSyncMs = now;
+      const lvlIdx = LEVELS.findIndex((l) => l.id === snapshot.levelId);
+      this.callbacks.onRoomChange?.({
+        roomId: this.room.roomId,
+        hostId: this.hostId,
+        isHost: false,
+        phase: snapshot.phase,
+        levelId: snapshot.levelId,
+        currentLevelIndex: lvlIdx >= 0 ? lvlIdx : 0,
+        totalLevels: LEVELS.length,
+        checkpointIndex: snapshot.checkpointIndex,
+        countdownRemainingMs: snapshot.countdownRemainingMs,
+        levelElapsedMs: snapshot.levelElapsedMs,
+        totalCampaignMs: snapshot.totalCampaignMs,
+        nextLevelCountdownMs: snapshot.nextLevelCountdownMs,
+        raftHealth: snapshot.raftHealth,
+        maxRaftHealth: snapshot.maxRaftHealth,
+        deathCount: snapshot.deathCount,
+        raftX: snapshot.raft.position.x,
+        sessionId: this.room.sessionId,
+        players: this.getPlayersMeta()
+      });
+    }
+  }
+
+  private pushColyseusFallbackSnapshot(state: ServerGameStateView): void {
+    if (state.phase === 'LOBBY') {
+      const players = new Map<string, InterpolatedPlayerState>();
+      state.players?.forEach((player, id) => {
+        players.set(id, {
+          id: player.id,
+          orbitAngle: player.orbitAngle,
+          gasActive: player.gasActive,
+          status: player.status,
+          lastProcessedInputSequence: player.lastProcessedInputSequence
+        });
+      });
+
+      const obstacles = new Map<string, InterpolatedObstacleState>();
+      state.obstacles?.forEach((obstacle, id) => {
+        obstacles.set(id, {
+          id: obstacle.id,
+          position: {
+            x: obstacle.position?.x ?? 0,
+            y: obstacle.position?.y ?? 0,
+            z: obstacle.position?.z ?? 0
+          },
+          rotationY: obstacle.rotationY ?? 0,
+          openProgress: obstacle.openProgress ?? 0,
+          active: obstacle.active ?? true
+        });
+      });
+
+      const frame: SnapshotFrame = {
+        receivedAtMs: performance.now(),
+        serverTick: state.tick ?? 0,
+        raft: {
+          position: {
+            x: state.raft?.position?.x ?? 0,
+            y: state.raft?.position?.y ?? 0.78,
+            z: state.raft?.position?.z ?? 0
+          },
+          linearVelocity: {
+            x: state.raft?.linearVelocity?.x ?? 0,
+            y: state.raft?.linearVelocity?.y ?? 0,
+            z: state.raft?.linearVelocity?.z ?? 0
+          },
+          rotationY: state.raft?.rotationY ?? 0,
+          angularVelocityY: state.raft?.angularVelocityY ?? 0
+        },
+        players,
+        obstacles
+      };
+      this.buffer.push(frame);
+    }
+  }
+
+  private emitRoomInfoFromColyseus(
+    room: Room<ServerGameStateView>,
+    state: ServerGameStateView,
+    playersMeta: NetworkPlayerMeta[]
+  ): void {
+    this.callbacks.onRoomChange?.({
+      roomId: room.roomId,
+      hostId: this.hostId,
+      isHost: this.isHost,
+      phase: this.lastRoomPhase,
+      levelId: state.levelId ?? 'canyon-start',
+      currentLevelIndex: state.currentLevelIndex ?? 0,
+      totalLevels: state.totalLevels ?? LEVELS.length,
+      checkpointIndex: state.checkpointIndex ?? 0,
+      countdownRemainingMs: state.countdownRemainingMs ?? 0,
+      levelElapsedMs: state.levelElapsedMs ?? 0,
+      totalCampaignMs: state.totalCampaignMs ?? 0,
+      nextLevelCountdownMs: state.nextLevelCountdownMs ?? 0,
+      raftHealth: state.raftHealth ?? 4,
+      maxRaftHealth: state.maxRaftHealth ?? 4,
+      deathCount: state.deathCount ?? 0,
+      raftX: state.raft?.position?.x ?? 0,
+      sessionId: room.sessionId,
+      players: playersMeta
+    });
+  }
+
+  private updateTransportMode(): void {
+    const peerIds = this.getPlayersMeta().map((p) => p.id);
+    const mode = this.p2p
+      ? this.p2p.getTransportMode(this.isHost, this.hostId || undefined, peerIds)
+      : 'relay';
+    if (mode !== this.lastTransportMode) {
+      this.lastTransportMode = mode;
+      this.callbacks.onTransportModeChange?.(mode);
+    }
   }
 
   private pruneAcknowledgedInputs(lastProcessedSequence: number): void {

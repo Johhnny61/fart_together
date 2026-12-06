@@ -9,7 +9,34 @@ export type RoomPhase =
   | 'RESPAWNING'
   | 'LEVEL_COMPLETE'
   | 'CAMPAIGN_COMPLETE';
-export type PlayerColor = 'red' | 'blue' | 'green' | 'yellow';
+export type StartSide = 'back' | 'left' | 'right' | 'front';
+export type HippoPaletteColor =
+  | 'brown'
+  | 'pink'
+  | 'cyan'
+  | 'lime'
+  | 'purple'
+  | 'gold'
+  | 'orange';
+export type PlayerColor =
+  | HippoPaletteColor
+  | 'red'
+  | 'blue'
+  | 'green'
+  | 'yellow';
+
+export const HIPPO_COLORS: readonly HippoPaletteColor[] = [
+  'brown',
+  'pink',
+  'cyan',
+  'lime',
+  'purple',
+  'gold',
+  'orange'
+];
+
+export const START_SIDES: readonly StartSide[] = ['back', 'left', 'right', 'front'];
+
 export type HippoHat = 'none' | 'crown' | 'duck' | 'pirate' | 'glasses';
 export type MedalTier = 'gold' | 'silver' | 'bronze' | 'none';
 export type PlayerStatus = 'connected' | 'disconnected' | 'dead' | 'finished';
@@ -31,6 +58,8 @@ export interface JoinGameOptions {
   nickname?: string;
   levelId?: string;
   hat?: HippoHat;
+  color?: PlayerColor;
+  startSide?: StartSide;
 }
 
 export interface PlayerInputCommand {
@@ -57,9 +86,21 @@ export const CLIENT_MESSAGE = {
   ready: 'ready',
   selectLevel: 'select_level',
   selectHat: 'select_hat',
+  selectSide: 'select_side',
+  selectColor: 'select_color',
+  restartLevel: 'restart_level',
+  respawnCheckpoint: 'respawn_checkpoint',
   nextLevel: 'next_level',
   restartCampaign: 'restart_campaign',
-  ping: 'ping'
+  ping: 'ping',
+  webrtcOffer: 'webrtc:offer',
+  webrtcAnswer: 'webrtc:answer',
+  webrtcIce: 'webrtc:ice',
+  relayInput: 'relay:input',
+  relaySnapshot: 'relay:snapshot',
+  relayEvent: 'relay:event',
+  hostSnapshot: 'host:snapshot',
+  hostEvent: 'host:event'
 } as const;
 
 export const SERVER_EVENT = {
@@ -70,8 +111,62 @@ export const SERVER_EVENT = {
   finished: 'race:finished',
   levelComplete: 'race:level_complete',
   campaignComplete: 'race:campaign_complete',
-  pong: 'pong'
+  restarted: 'race:restarted',
+  pong: 'pong',
+  webrtcOffer: 'webrtc:offer',
+  webrtcAnswer: 'webrtc:answer',
+  webrtcIce: 'webrtc:ice',
+  relayInput: 'relay:input',
+  relaySnapshot: 'relay:snapshot',
+  relayEvent: 'relay:event'
 } as const;
+
+export interface WebRTCSignalPayload {
+  targetId: string;
+  fromId?: string;
+  sdp?: unknown;
+  candidate?: unknown;
+}
+
+export interface RelayInputPayload {
+  fromId?: string;
+  command: PlayerInputCommand;
+}
+
+export interface NetworkWorldSnapshot {
+  tick: number;
+  phase: RoomPhase;
+  levelId: string;
+  checkpointIndex: number;
+  levelElapsedMs: number;
+  totalCampaignMs: number;
+  countdownRemainingMs: number;
+  nextLevelCountdownMs: number;
+  raftHealth: number;
+  maxRaftHealth: number;
+  deathCount: number;
+  raft: {
+    position: SharedVec3;
+    linearVelocity: SharedVec3;
+    rotationY: number;
+    angularVelocityY: number;
+  };
+  players: Array<{
+    id: string;
+    orbitAngle: number;
+    gasActive: boolean;
+    status: PlayerStatus;
+    checkpointIndex: number;
+    lastProcessedInputSequence: number;
+  }>;
+  obstacles: Array<{
+    id: string;
+    position: SharedVec3;
+    rotationY: number;
+    openProgress: number;
+    active: boolean;
+  }>;
+}
 
 export interface PingPongPayload {
   sentAt: number;
@@ -393,4 +488,23 @@ export function radialGasReaction(angle: number): SharedVec3 {
 
 export function characterOrbitAngle(index: number, playerCount: number): number {
   return -Math.PI / 2 + (index / Math.max(playerCount, 1)) * Math.PI * 2;
+}
+
+const SIDE_BASE_ANGLES: Readonly<Record<StartSide, number>> = {
+  back: Math.PI,
+  left: -Math.PI / 2,
+  right: Math.PI / 2,
+  front: 0
+};
+
+export function startSideOrbitAngle(
+  side: StartSide,
+  sameSideIndex = 0,
+  sameSideCount = 1
+): number {
+  const base = SIDE_BASE_ANGLES[side] ?? Math.PI;
+  if (sameSideCount <= 1) return base;
+  const spread = 0.42;
+  const offset = (sameSideIndex - (sameSideCount - 1) / 2) * spread;
+  return base + offset;
 }

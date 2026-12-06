@@ -1,31 +1,27 @@
 import { Room, type Client } from '@colyseus/core';
-import { GAME_CONFIG } from '@fart-together/game-config';
+import { GAME_CONFIG, LEVELS, getLevelById } from '@fart-together/game-config';
 import {
   CLIENT_MESSAGE,
+  HIPPO_COLORS,
   PROTOCOL_VERSION,
   SERVER_EVENT,
-  characterOrbitAngle,
+  START_SIDES,
+  startSideOrbitAngle,
   type HippoHat,
   type JoinGameOptions,
+  type NetworkWorldSnapshot,
   type PlayerColor,
-  type PlayerInputCommand,
   type ReadyCommand,
   type SelectLevelCommand,
-  type StartGameCommand
+  type StartGameCommand,
+  type StartSide,
+  type WebRTCSignalPayload
 } from '@fart-together/shared';
-import { CheckpointManager } from '../levels/CheckpointManager.js';
-import { FinishZone } from '../levels/FinishZone.js';
-import { LevelManager } from '../levels/LevelManager.js';
-import { RaftSimulation } from '../simulation/RaftSimulation.js';
 import { createGameState, GameState, ObstacleState, PlayerState, setVec3 } from '../state/GameState.js';
 
-const COLORS: readonly PlayerColor[] = ['red', 'blue', 'green', 'yellow'];
 const VALID_HATS: readonly HippoHat[] = ['none', 'crown', 'duck', 'pirate', 'glasses'];
 const RECONNECT_GRACE_SECONDS = 15;
 const COUNTDOWN_DURATION_MS = 3000;
-const LEVEL_COMPLETE_DELAY_MS = 5000;
-
-interface ServerPlayer { state: PlayerState; orbitAngle: number; input: PlayerInputCommand; }
 
 function round2(v: number): number {
   return Math.round(v * 100) / 100;
@@ -33,53 +29,86 @@ function round2(v: number): number {
 
 export class GameRoom extends Room<{ state: GameState }> {
   override maxClients = GAME_CONFIG.room.maxPlayers;
-  private simulation?: RaftSimulation;
-  private levelManager = new LevelManager();
-  private checkpointManager?: CheckpointManager;
-  private finishZone?: FinishZone;
-  private readonly serverPlayers = new Map<string, ServerPlayer>();
   private nextPlayerNumber = 1;
-  private teamRespawnAtTick = 0;
-  private invulnerableUntilTick = 0;
+  private countdownTimer?: ReturnType<typeof setInterval>;
 
   override async onCreate(options: JoinGameOptions = {}): Promise<void> {
     this.setState(createGameState());
     this.setMetadata({ kind: 'game', protocolVersion: PROTOCOL_VERSION });
-    this.levelManager = new LevelManager(options.levelId);
-    const level = this.levelManager.level;
-    this.state.levelId = level.id;
-    this.state.currentLevelIndex = this.levelManager.currentLevelIndex;
-    this.state.totalLevels = this.levelManager.totalLevels;
-    this.state.maxRaftHealth = GAME_CONFIG.raft.maxHealth;
-    this.state.raftHealth = GAME_CONFIG.raft.maxHealth;
-    this.checkpointManager = new CheckpointManager(level.startPosition, level.checkpoints);
-    this.finishZone = new FinishZone(level.finishZone);
-
-    this.simulation = new RaftSimulation(
-      this.levelManager.getScaledObstacles(),
-      level.startPosition,
-      level.trackGeometry.segments,
-      level.mesas
-    );
-    this.syncObstaclesToState();
-    setVec3(
-      this.state.raft.position,
-      round2(level.startPosition.x),
-      round2(level.startPosition.y),
-      round2(level.startPosition.z)
-    );
-
+    const level = getLevelById(options.levelId ?? LEVELS[0]!.id);
+    this.applyLevelMetadata(level.id);
     this.setPatchRate(33);
-    this.setSimulationInterval((deltaTime) => this.simulate(deltaTime), 1000 / GAME_CONFIG.simulation.tickRateHz);
-    this.onMessage(CLIENT_MESSAGE.input, (client, command: unknown) => this.setInput(client, command));
+
     this.onMessage(CLIENT_MESSAGE.start, (_client, command: unknown) => this.startGame(command as StartGameCommand));
     this.onMessage(CLIENT_MESSAGE.ready, (client, command: unknown) => this.setReady(client, command));
-    this.onMessage(CLIENT_MESSAGE.selectLevel, (_client, command: unknown) => this.selectLevel(command));
+    this.onMessage(CLIENT_MESSAGE.selectLevel, (client, command: unknown) => this.selectLevel(client, command));
     this.onMessage(CLIENT_MESSAGE.selectHat, (client, command: unknown) => this.selectHat(client, command));
-    this.onMessage(CLIENT_MESSAGE.nextLevel, () => this.advanceToNextLevel(true));
-    this.onMessage(CLIENT_MESSAGE.restartCampaign, () => this.restartCampaign());
+    this.onMessage(CLIENT_MESSAGE.selectSide, (client, command: unknown) => this.selectSide(client, command));
+    this.onMessage(CLIENT_MESSAGE.selectColor, (client, command: unknown) => this.selectColor(client, command));
+
+    this.onMessage(CLIENT_MESSAGE.restartLevel, (client) => {
+      if (this.state.phase === 'LOBBY') return;
+      this.forwardToHost(CLIENT_MESSAGE.restartLevel, { fromId: client.sessionId });
+    });
+
+    this.onMessage(CLIENT_MESSAGE.respawnCheckpoint, (client) => {
+      if (this.state.phase !== 'RACING') return;
+      this.forwardToHost(CLIENT_MESSAGE.respawnCheckpoint, { fromId: client.sessionId });
+    });
+
+    this.onMessage(CLIENT_MESSAGE.nextLevel, (client) => {
+      this.forwardToHost(CLIENT_MESSAGE.nextLevel, { fromId: client.sessionId });
+    });
+
+    this.onMessage(CLIENT_MESSAGE.restartCampaign, (client) => {
+      this.forwardToHost(CLIENT_MESSAGE.restartCampaign, { fromId: client.sessionId });
+    });
+
     this.onMessage(CLIENT_MESSAGE.ping, (client, payload: unknown) => {
       client.send(SERVER_EVENT.pong, payload);
+    });
+
+    // WebRTC signaling relay
+    this.onMessage(CLIENT_MESSAGE.webrtcOffer, (client, payload: unknown) => {
+      this.relaySignal(client, SERVER_EVENT.webrtcOffer, payload);
+    });
+    this.onMessage(CLIENT_MESSAGE.webrtcAnswer, (client, payload: unknown) => {
+      this.relaySignal(client, SERVER_EVENT.webrtcAnswer, payload);
+    });
+    this.onMessage(CLIENT_MESSAGE.webrtcIce, (client, payload: unknown) => {
+      this.relaySignal(client, SERVER_EVENT.webrtcIce, payload);
+    });
+
+    // Fallback relay when WebRTC P2P is unavailable (strict NAT / blocked UDP)
+    this.onMessage(CLIENT_MESSAGE.relayInput, (client, command: unknown) => {
+      this.forwardToHost(SERVER_EVENT.relayInput, { fromId: client.sessionId, command });
+    });
+    this.onMessage(CLIENT_MESSAGE.input, (client, command: unknown) => {
+      if (client.sessionId !== this.state.hostId) {
+        this.forwardToHost(SERVER_EVENT.relayInput, { fromId: client.sessionId, command });
+      }
+    });
+    this.onMessage(CLIENT_MESSAGE.relaySnapshot, (client, snapshot: unknown) => {
+      if (client.sessionId !== this.state.hostId) return;
+      this.applyHostSnapshotSummary(snapshot as NetworkWorldSnapshot);
+      this.broadcast(SERVER_EVENT.relaySnapshot, snapshot, { except: client });
+    });
+    this.onMessage(CLIENT_MESSAGE.relayEvent, (client, event: unknown) => {
+      if (client.sessionId !== this.state.hostId) return;
+      this.broadcast(SERVER_EVENT.relayEvent, event, { except: client });
+    });
+
+    // Authoritative Host -> Room state sync (low-rate metadata for late joiners & HUD)
+    this.onMessage(CLIENT_MESSAGE.hostSnapshot, (client, snapshot: unknown) => {
+      if (client.sessionId !== this.state.hostId) return;
+      this.applyHostSnapshotSummary(snapshot as NetworkWorldSnapshot);
+    });
+    this.onMessage(CLIENT_MESSAGE.hostEvent, (client, event: unknown) => {
+      if (client.sessionId !== this.state.hostId) return;
+      const evt = event as { type?: string; payload?: unknown };
+      if (evt?.type) {
+        this.broadcast(evt.type, evt.payload ?? {}, { except: client });
+      }
     });
   }
 
@@ -87,25 +116,28 @@ export class GameRoom extends Room<{ state: GameState }> {
     const player = new PlayerState();
     player.id = client.sessionId;
     player.nickname = sanitizeNickname(options.nickname) ?? `Hippo ${this.nextPlayerNumber++}`;
-    player.color = this.assignColor();
+    player.color = this.assignColor(options.color);
     player.hat = VALID_HATS.includes(options.hat as HippoHat) ? (options.hat as HippoHat) : 'none';
+    player.startSide = START_SIDES.includes(options.startSide as StartSide) ? (options.startSide as StartSide) : 'back';
     player.slotIndex = this.assignSlotIndex();
-    const orbitAngle = characterOrbitAngle(player.slotIndex, GAME_CONFIG.room.maxPlayers);
-    player.orbitAngle = round2(orbitAngle);
     player.status = 'connected';
     player.ready = false;
     player.checkpointIndex = 0;
     player.respawnAtTick = 0;
-    this.serverPlayers.set(client.sessionId, { state: player, orbitAngle, input: { move: 0, gas: false, sequence: 0 } });
     this.state.players.set(client.sessionId, player);
+
+    if (!this.state.hostId || !this.state.players.has(this.state.hostId)) {
+      this.state.hostId = client.sessionId;
+    }
+
+    this.recomputeLobbyOrbitAngles();
   }
 
   override async onDrop(client: Client): Promise<void> {
-    const player = this.serverPlayers.get(client.sessionId);
+    const player = this.state.players.get(client.sessionId);
     if (!player || this.state.phase === 'LOBBY' || this.state.phase === 'CAMPAIGN_COMPLETE') return;
-    player.state.status = 'disconnected';
-    player.state.gasActive = false;
-    player.input = { move: 0, gas: false, sequence: player.input.sequence };
+    player.status = 'disconnected';
+    player.gasActive = false;
     try {
       await this.allowReconnection(client, RECONNECT_GRACE_SECONDS);
     } catch {
@@ -114,17 +146,33 @@ export class GameRoom extends Room<{ state: GameState }> {
   }
 
   override onReconnect(client: Client): void {
-    const player = this.serverPlayers.get(client.sessionId);
+    const player = this.state.players.get(client.sessionId);
     if (!player) return;
-    if (player.state.status === 'disconnected') {
-      player.state.status = this.state.phase === 'DEAD' ? 'dead' : 'connected';
+    if (player.status === 'disconnected') {
+      player.status = this.state.phase === 'DEAD' ? 'dead' : 'connected';
     }
   }
 
   override onLeave(client: Client): void {
-    this.serverPlayers.delete(client.sessionId);
     this.state.players.delete(client.sessionId);
-    if (this.serverPlayers.size === 0) {
+
+    // Host migration: promote the next connected player if the current host left
+    if (this.state.hostId === client.sessionId) {
+      let nextHost = '';
+      this.state.players.forEach((p) => {
+        if (!nextHost && p.status !== 'disconnected') {
+          nextHost = p.id;
+        }
+      });
+      if (!nextHost) {
+        const first = this.state.players.keys().next();
+        nextHost = first.done ? '' : first.value;
+      }
+      this.state.hostId = nextHost;
+    }
+
+    if (this.state.players.size === 0) {
+      this.clearCountdown();
       this.state.phase = 'LOBBY';
       this.state.countdownRemainingMs = 0;
       this.state.nextLevelCountdownMs = 0;
@@ -132,384 +180,221 @@ export class GameRoom extends Room<{ state: GameState }> {
       this.state.levelElapsedMs = 0;
       this.state.totalCampaignMs = 0;
       this.state.deathCount = 0;
-      const start = this.levelManager.level.startPosition;
-      this.checkpointManager?.reset(start);
-      this.simulation?.reset(start);
-      void this.unlock();
+      this.state.tick = 0;
+      this.state.hostId = '';
+      this.applyLevelMetadata(this.state.levelId);
+    } else {
+      this.recomputeLobbyOrbitAngles();
     }
   }
 
   override onDispose(): void {
-    this.simulation?.dispose();
-    this.simulation = undefined;
+    this.clearCountdown();
   }
 
-  /** Exposed for unit/integration tests to verify zero Rapier body leaks across level transitions. */
-  getPhysicsBodyCount(): number {
-    return this.simulation?.world.bodies.len() ?? 0;
+  private relaySignal(sender: Client, event: string, rawPayload: unknown): void {
+    const payload = rawPayload as WebRTCSignalPayload | undefined;
+    if (!payload || typeof payload.targetId !== 'string') return;
+    const target = this.clients.find((c) => c.sessionId === payload.targetId);
+    if (!target) return;
+    target.send(event, { ...payload, fromId: sender.sessionId });
   }
 
-  startGame(command?: StartGameCommand): void {
-    if (this.state.phase !== 'LOBBY' || this.serverPlayers.size === 0) return;
-    void this.lock();
-    this.state.levelElapsedMs = 0;
-    if (command?.force) {
-      this.beginRacing();
-      return;
+  private forwardToHost(event: string, payload: unknown): void {
+    const hostClient = this.clients.find((c) => c.sessionId === this.state.hostId);
+    if (hostClient) {
+      hostClient.send(event, payload);
     }
-    this.state.phase = 'COUNTDOWN';
-    this.state.countdownRemainingMs = COUNTDOWN_DURATION_MS;
   }
 
-  private beginRacing(): void {
-    this.state.phase = 'RACING';
-    this.state.countdownRemainingMs = 0;
-    this.state.startedAtTick = this.state.tick;
-    this.broadcast(SERVER_EVENT.started, { startedAtTick: this.state.startedAtTick });
-  }
-
-  private selectLevel(command: unknown): void {
-    if (
-      (this.state.phase !== 'LOBBY' && this.state.phase !== 'CAMPAIGN_COMPLETE') ||
-      !command ||
-      typeof command !== 'object'
-    ) {
-      return;
+  private applyHostSnapshotSummary(snapshot: NetworkWorldSnapshot): void {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    if (snapshot.phase) this.state.phase = snapshot.phase;
+    if (snapshot.levelId && snapshot.levelId !== this.state.levelId) {
+      this.applyLevelMetadata(snapshot.levelId);
     }
-    const { levelId } = command as Partial<SelectLevelCommand>;
-    if (typeof levelId !== 'string') return;
-    this.loadLevelIntoRoom(levelId);
-    this.state.phase = 'LOBBY';
-    void this.unlock();
-  }
+    if (typeof snapshot.tick === 'number') this.state.tick = snapshot.tick;
+    if (typeof snapshot.checkpointIndex === 'number') this.state.checkpointIndex = snapshot.checkpointIndex;
+    if (typeof snapshot.levelElapsedMs === 'number') this.state.levelElapsedMs = snapshot.levelElapsedMs;
+    if (typeof snapshot.totalCampaignMs === 'number') this.state.totalCampaignMs = snapshot.totalCampaignMs;
+    if (typeof snapshot.countdownRemainingMs === 'number') this.state.countdownRemainingMs = snapshot.countdownRemainingMs;
+    if (typeof snapshot.nextLevelCountdownMs === 'number') this.state.nextLevelCountdownMs = snapshot.nextLevelCountdownMs;
+    if (typeof snapshot.raftHealth === 'number') this.state.raftHealth = snapshot.raftHealth;
+    if (typeof snapshot.maxRaftHealth === 'number') this.state.maxRaftHealth = snapshot.maxRaftHealth;
+    if (typeof snapshot.deathCount === 'number') this.state.deathCount = snapshot.deathCount;
 
-  private loadLevelIntoRoom(levelId: string): void {
-    const level = this.levelManager.selectLevel(levelId);
-    this.state.levelId = level.id;
-    this.state.currentLevelIndex = this.levelManager.currentLevelIndex;
-    this.state.totalLevels = this.levelManager.totalLevels;
-    this.state.checkpointIndex = 0;
-    this.state.levelElapsedMs = 0;
-    this.state.raftHealth = this.state.maxRaftHealth;
-    this.invulnerableUntilTick = 0;
-    this.checkpointManager = new CheckpointManager(level.startPosition, level.checkpoints);
-    this.finishZone = new FinishZone(level.finishZone);
-    this.simulation?.reloadObstacles(
-      this.levelManager.getScaledObstacles(),
-      level.startPosition,
-      level.trackGeometry.segments,
-      level.mesas
-    );
-    this.syncObstaclesToState();
-    this.syncRaftFromSim();
+    if (snapshot.raft) {
+      setVec3(
+        this.state.raft.position,
+        round2(snapshot.raft.position.x),
+        round2(snapshot.raft.position.y),
+        round2(snapshot.raft.position.z)
+      );
+      setVec3(
+        this.state.raft.linearVelocity,
+        round2(snapshot.raft.linearVelocity.x),
+        round2(snapshot.raft.linearVelocity.y),
+        round2(snapshot.raft.linearVelocity.z)
+      );
+      this.state.raft.rotationY = round2(snapshot.raft.rotationY);
+      this.state.raft.angularVelocityY = round2(snapshot.raft.angularVelocityY);
+    }
 
-    for (const player of this.serverPlayers.values()) {
-      if (player.state.status !== 'disconnected') {
-        player.state.status = 'connected';
+    if (Array.isArray(snapshot.players)) {
+      for (const sp of snapshot.players) {
+        const ps = this.state.players.get(sp.id);
+        if (!ps) continue;
+        ps.orbitAngle = round2(sp.orbitAngle);
+        ps.gasActive = sp.gasActive;
+        ps.status = sp.status;
+        ps.checkpointIndex = sp.checkpointIndex;
+        ps.lastProcessedInputSequence = sp.lastProcessedInputSequence;
       }
-      player.state.gasActive = false;
-      player.state.checkpointIndex = 0;
-      player.orbitAngle = characterOrbitAngle(player.state.slotIndex, GAME_CONFIG.room.maxPlayers);
-      player.state.orbitAngle = round2(player.orbitAngle);
-      player.input = { move: 0, gas: false, sequence: player.input.sequence };
     }
   }
 
-  private advanceToNextLevel(forceImmediate = false): void {
-    if (this.state.phase !== 'LEVEL_COMPLETE') return;
-    const next = this.levelManager.advanceToNextLevel();
-    if (!next) {
-      this.state.phase = 'CAMPAIGN_COMPLETE';
-      this.broadcast(SERVER_EVENT.campaignComplete, { totalCampaignMs: this.state.totalCampaignMs });
-      return;
-    }
-    this.loadLevelIntoRoom(next.id);
-    this.state.nextLevelCountdownMs = 0;
-    if (forceImmediate) {
-      this.beginRacing();
-    } else {
-      this.state.phase = 'COUNTDOWN';
-      this.state.countdownRemainingMs = COUNTDOWN_DURATION_MS;
-    }
-  }
+  private applyLevelMetadata(levelId: string): void {
+    const level = getLevelById(levelId);
+    const idx = LEVELS.findIndex((l) => l.id === level.id);
+    this.state.levelId = level.id;
+    this.state.currentLevelIndex = idx >= 0 ? idx : 0;
+    this.state.totalLevels = LEVELS.length;
+    this.state.maxRaftHealth = GAME_CONFIG.raft.maxHealth;
+    this.state.raftHealth = GAME_CONFIG.raft.maxHealth;
+    setVec3(
+      this.state.raft.position,
+      round2(level.startPosition.x),
+      round2(level.startPosition.y),
+      round2(level.startPosition.z)
+    );
+    setVec3(this.state.raft.linearVelocity, 0, 0, 0);
+    this.state.raft.rotationY = 0;
+    this.state.raft.angularVelocityY = 0;
 
-  private restartCampaign(): void {
-    if (this.state.phase !== 'CAMPAIGN_COMPLETE' && this.state.phase !== 'LEVEL_COMPLETE') return;
-    this.state.totalCampaignMs = 0;
-    this.loadLevelIntoRoom(this.levelManager.availableLevels[0]!.id);
-    this.state.phase = 'COUNTDOWN';
-    this.state.countdownRemainingMs = COUNTDOWN_DURATION_MS;
-  }
-
-  private selectHat(client: Client, command: unknown): void {
-    const player = this.serverPlayers.get(client.sessionId);
-    if (!player || this.state.phase !== 'LOBBY' || !command || typeof command !== 'object') return;
-    const hat = (command as { hat?: unknown }).hat;
-    if (typeof hat === 'string' && VALID_HATS.includes(hat as HippoHat)) {
-      player.state.hat = hat as HippoHat;
+    this.state.obstacles.clear();
+    for (const obs of level.obstacles) {
+      const o = new ObstacleState();
+      o.id = obs.id;
+      o.type = obs.type;
+      o.active = true;
+      o.rotationY = round2((obs as { rotationY?: number }).rotationY ?? 0);
+      o.openProgress = 0;
+      setVec3(o.position, round2(obs.position.x), round2(obs.position.y), round2(obs.position.z));
+      this.state.obstacles.set(obs.id, o);
     }
   }
 
   private setReady(client: Client, command: unknown): void {
-    const player = this.serverPlayers.get(client.sessionId);
+    const player = this.state.players.get(client.sessionId);
+    if (!player || this.state.phase !== 'LOBBY') return;
+    if (!command || typeof (command as ReadyCommand).ready !== 'boolean') return;
+    player.ready = (command as ReadyCommand).ready;
+  }
+
+  private selectLevel(client: Client, command: unknown): void {
+    if (this.state.phase !== 'LOBBY') return;
+    if (client.sessionId !== this.state.hostId && this.state.players.size > 1) return;
+    if (!command || typeof (command as SelectLevelCommand).levelId !== 'string') return;
+    this.applyLevelMetadata((command as SelectLevelCommand).levelId);
+  }
+
+  private selectHat(client: Client, command: unknown): void {
+    const player = this.state.players.get(client.sessionId);
+    if (!player || !command || typeof command !== 'object') return;
+    const hat = (command as { hat?: unknown }).hat;
+    if (typeof hat === 'string' && VALID_HATS.includes(hat as HippoHat)) {
+      player.hat = hat as HippoHat;
+    }
+  }
+
+  private selectSide(client: Client, command: unknown): void {
+    const player = this.state.players.get(client.sessionId);
     if (!player || this.state.phase !== 'LOBBY' || !command || typeof command !== 'object') return;
-    const { ready } = command as Partial<ReadyCommand>;
-    if (typeof ready === 'boolean') {
-      player.state.ready = ready;
+    const side = (command as { startSide?: unknown }).startSide;
+    if (typeof side === 'string' && START_SIDES.includes(side as StartSide)) {
+      player.startSide = side as StartSide;
+      this.recomputeLobbyOrbitAngles();
     }
   }
 
-  private simulate(_deltaTime: number): void {
-    const stepMs = 1000 / GAME_CONFIG.simulation.tickRateHz;
-    this.state.tick += 1;
-    this.state.serverTimeMs = Date.now();
-    if (!this.simulation) return;
+  private selectColor(client: Client, command: unknown): void {
+    const player = this.state.players.get(client.sessionId);
+    if (!player || this.state.phase !== 'LOBBY' || !command || typeof command !== 'object') return;
+    const color = (command as { color?: unknown }).color;
+    if (typeof color === 'string' && HIPPO_COLORS.includes(color as (typeof HIPPO_COLORS)[number])) {
+      player.color = color as PlayerColor;
+    }
+  }
 
-    if (this.state.phase === 'COUNTDOWN') {
-      this.state.countdownRemainingMs = Math.max(0, this.state.countdownRemainingMs - stepMs);
-      if (this.state.countdownRemainingMs === 0) {
-        this.beginRacing();
-      }
-      return;
+  private startGame(command: StartGameCommand = {}): void {
+    if (this.state.phase !== 'LOBBY' || this.state.players.size === 0) return;
+    if (!command.force) {
+      let allReady = true;
+      this.state.players.forEach((p) => {
+        if (!p.ready) allReady = false;
+      });
+      if (!allReady) return;
     }
 
-    if (this.state.phase === 'LEVEL_COMPLETE') {
-      this.state.nextLevelCountdownMs = Math.max(0, this.state.nextLevelCountdownMs - stepMs);
-      if (this.state.nextLevelCountdownMs === 0) {
-        this.advanceToNextLevel(false);
-      }
-      return;
-    }
+    this.state.deathCount = 0;
+    this.state.totalCampaignMs = 0;
+    this.state.levelElapsedMs = 0;
+    this.state.checkpointIndex = 0;
+    this.recomputeLobbyOrbitAngles();
 
-    if (this.state.phase === 'DEAD') {
-      if (this.state.tick >= this.teamRespawnAtTick) {
-        this.state.phase = 'RESPAWNING';
-        this.respawnTeam();
-      }
-      return;
-    }
-
-    if (this.state.phase === 'RESPAWNING') {
+    if (command.force) {
       this.state.phase = 'RACING';
-      return;
-    }
-
-    if (this.state.phase !== 'RACING') return;
-
-    this.state.levelElapsedMs += stepMs;
-    this.state.totalCampaignMs += stepMs;
-
-    for (const player of this.serverPlayers.values()) {
-      if (player.state.status !== 'connected') continue;
-      if (player.input.move !== 0) {
-        player.orbitAngle +=
-          player.input.move * GAME_CONFIG.character.orbitSpeedRadiansPerSecond * GAME_CONFIG.simulation.fixedTimeStepSeconds;
-        player.state.orbitAngle = round2(player.orbitAngle);
-      }
-    }
-
-    const stepResult = this.simulation.step(
-      [...this.serverPlayers.values()]
-        .filter((player) => player.state.status === 'connected')
-        .map((player) => ({ id: player.state.id, orbitAngle: player.orbitAngle, input: player.input }))
-    );
-
-    this.syncObstaclesPositionsFromSim();
-    this.syncRaftFromSim();
-    this.updateRaceState(stepResult.lethalObstacleId);
-  }
-
-  private setInput(client: Client, command: unknown): void {
-    const player = this.serverPlayers.get(client.sessionId);
-    if (!player || this.state.phase !== 'RACING' || !isInputCommand(command) || command.sequence <= player.input.sequence) return;
-    player.input = command;
-    player.state.gasActive = command.gas;
-    player.state.lastProcessedInputSequence = command.sequence;
-  }
-
-  private updateRaceState(lethalObstacleId?: string): void {
-    const raftPosition = {
-      x: this.state.raft.position.x,
-      y: this.state.raft.position.y,
-      z: this.state.raft.position.z
-    };
-
-    if (lethalObstacleId) {
-      if (this.state.tick >= this.invulnerableUntilTick) {
-        this.invulnerableUntilTick =
-          this.state.tick + Math.ceil(GAME_CONFIG.raft.invulnerabilityMs / (1000 / GAME_CONFIG.simulation.tickRateHz));
-        this.state.raftHealth = Math.max(0, this.state.raftHealth - 1);
-        if (this.simulation) {
-          const vel = this.simulation.body.linvel();
-          this.simulation.body.setLinvel({ x: -vel.x * 0.7, y: 0, z: -vel.z * 0.7 }, true);
-        }
-        if (this.state.raftHealth <= 0) {
-          this.killTeam(lethalObstacleId);
-          return;
-        }
-      }
-    }
-
-    if (this.levelManager.isOutOfBounds(raftPosition)) {
-      this.killTeam('out-of-bounds');
-      return;
-    }
-
-    if (this.finishZone?.isReached(raftPosition, GAME_CONFIG.raft.radius)) {
-      this.handleLevelFinish();
-      return;
-    }
-
-    const currentAngles = new Map<string, number>();
-    for (const [id, player] of this.serverPlayers) {
-      currentAngles.set(id, player.orbitAngle);
-    }
-
-    const cpResult = this.checkpointManager?.checkAdvance(raftPosition, currentAngles);
-    if (cpResult?.reached) {
-      this.state.checkpointIndex = cpResult.checkpointIndex;
-      for (const player of this.serverPlayers.values()) {
-        player.state.checkpointIndex = cpResult.checkpointIndex;
-        this.broadcast(SERVER_EVENT.checkpoint, {
-          playerId: player.state.id,
-          checkpointIndex: cpResult.checkpointIndex
-        });
-      }
-    }
-  }
-
-  private handleLevelFinish(): void {
-    for (const player of this.serverPlayers.values()) {
-      if (player.state.status === 'connected') {
-        player.state.status = 'finished';
-        player.state.gasActive = false;
-        player.input = { move: 0, gas: false, sequence: player.input.sequence };
-      }
-    }
-    this.broadcast(SERVER_EVENT.finished, { tick: this.state.tick });
-
-    if (this.levelManager.hasNextLevel()) {
-      this.state.phase = 'LEVEL_COMPLETE';
-      this.state.nextLevelCountdownMs = LEVEL_COMPLETE_DELAY_MS;
-      this.broadcast(SERVER_EVENT.levelComplete, {
-        levelId: this.state.levelId,
-        levelElapsedMs: this.state.levelElapsedMs,
-        totalCampaignMs: this.state.totalCampaignMs
-      });
+      this.state.countdownRemainingMs = 0;
+      this.broadcast(SERVER_EVENT.started, { startedAtTick: this.state.tick });
     } else {
-      this.state.phase = 'CAMPAIGN_COMPLETE';
-      this.state.nextLevelCountdownMs = 0;
-      this.broadcast(SERVER_EVENT.campaignComplete, {
-        totalCampaignMs: this.state.totalCampaignMs
+      this.state.phase = 'COUNTDOWN';
+      this.state.countdownRemainingMs = COUNTDOWN_DURATION_MS;
+      this.clearCountdown();
+      this.countdownTimer = setInterval(() => {
+        this.state.countdownRemainingMs = Math.max(0, this.state.countdownRemainingMs - 100);
+        if (this.state.countdownRemainingMs === 0) {
+          this.clearCountdown();
+          this.state.phase = 'RACING';
+          this.broadcast(SERVER_EVENT.started, { startedAtTick: this.state.tick });
+        }
+      }, 100);
+    }
+  }
+
+  private clearCountdown(): void {
+    if (this.countdownTimer !== undefined) {
+      clearInterval(this.countdownTimer);
+      this.countdownTimer = undefined;
+    }
+  }
+
+  private recomputeLobbyOrbitAngles(): void {
+    const bySide = new Map<StartSide, PlayerState[]>();
+    this.state.players.forEach((p) => {
+      const list = bySide.get(p.startSide) ?? [];
+      list.push(p);
+      bySide.set(p.startSide, list);
+    });
+    bySide.forEach((group, side) => {
+      group.sort((a, b) => a.slotIndex - b.slotIndex);
+      group.forEach((p, idx) => {
+        p.orbitAngle = round2(startSideOrbitAngle(side, idx, group.length));
       });
+    });
+  }
+
+  private assignColor(preferred?: PlayerColor): PlayerColor {
+    if (preferred && HIPPO_COLORS.includes(preferred as (typeof HIPPO_COLORS)[number])) {
+      return preferred;
     }
-  }
-
-  private killTeam(hazardId: string): void {
-    if (this.state.phase !== 'RACING') return;
-    this.state.phase = 'DEAD';
-    this.state.deathCount += 1;
-    const respawnDelayMs = this.levelManager.level.difficulty.respawnDelayMs;
-    this.teamRespawnAtTick = this.state.tick + Math.ceil(respawnDelayMs / (1000 / GAME_CONFIG.simulation.tickRateHz));
-    this.simulation?.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
-    this.simulation?.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
-
-    for (const player of this.serverPlayers.values()) {
-      if (player.state.status !== 'connected') continue;
-      player.state.status = 'dead';
-      player.state.gasActive = false;
-      player.state.respawnAtTick = this.teamRespawnAtTick;
-      player.input = { move: 0, gas: false, sequence: player.input.sequence };
-      this.broadcast(SERVER_EVENT.died, { playerId: player.state.id, hazardId });
-    }
-  }
-
-  private respawnTeam(): void {
-    const saved = this.checkpointManager?.getRespawnState();
-    const respawnPos = saved?.position ?? this.levelManager.level.startPosition;
-    this.state.raftHealth = this.state.maxRaftHealth;
-    this.invulnerableUntilTick =
-      this.state.tick + Math.ceil(GAME_CONFIG.raft.invulnerabilityMs / (1000 / GAME_CONFIG.simulation.tickRateHz));
-    this.simulation?.reset(respawnPos);
-    this.syncRaftFromSim();
-
-    for (const player of this.serverPlayers.values()) {
-      if (player.state.status === 'dead') {
-        player.state.status = 'connected';
-      }
-      player.state.gasActive = false;
-      player.input = { move: 0, gas: false, sequence: player.input.sequence };
-      const savedAngle = saved?.playerAngles.get(player.state.id);
-      player.orbitAngle =
-        savedAngle !== undefined
-          ? savedAngle
-          : characterOrbitAngle(player.state.slotIndex, GAME_CONFIG.room.maxPlayers);
-      player.state.orbitAngle = round2(player.orbitAngle);
-      this.broadcast(SERVER_EVENT.respawned, { playerId: player.state.id });
-    }
-  }
-
-  private syncObstaclesToState(): void {
-    this.state.obstacles.clear();
-    if (!this.simulation) return;
-    for (const simObstacle of this.simulation.obstacles) {
-      const obstacle = new ObstacleState();
-      obstacle.id = simObstacle.id;
-      obstacle.type = simObstacle.type;
-      obstacle.active = simObstacle.state.active;
-      obstacle.rotationY = round2(simObstacle.state.rotationY);
-      obstacle.openProgress = round2(simObstacle.state.openProgress);
-      setVec3(
-        obstacle.position,
-        round2(simObstacle.state.position.x),
-        round2(simObstacle.state.position.y),
-        round2(simObstacle.state.position.z)
-      );
-      this.state.obstacles.set(simObstacle.id, obstacle);
-    }
-  }
-
-  private syncObstaclesPositionsFromSim(): void {
-    if (!this.simulation) return;
-    for (const simObstacle of this.simulation.obstacles) {
-      const obstacleState = this.state.obstacles.get(simObstacle.id);
-      if (!obstacleState) continue;
-      setVec3(
-        obstacleState.position,
-        round2(simObstacle.state.position.x),
-        round2(simObstacle.state.position.y),
-        round2(simObstacle.state.position.z)
-      );
-      obstacleState.rotationY = round2(simObstacle.state.rotationY);
-      obstacleState.openProgress = round2(simObstacle.state.openProgress);
-      obstacleState.active = simObstacle.state.active;
-    }
-  }
-
-  private syncRaftFromSim(): void {
-    if (!this.simulation) return;
-    const position = this.simulation.body.translation();
-    const rotation = this.simulation.body.rotation();
-    const velocity = this.simulation.body.linvel();
-    const angularVelocity = this.simulation.body.angvel();
-    setVec3(this.state.raft.position, round2(position.x), round2(position.y), round2(position.z));
-    setVec3(this.state.raft.linearVelocity, round2(velocity.x), round2(velocity.y), round2(velocity.z));
-    this.state.raft.rotationY = round2(
-      Math.atan2(
-        2 * (rotation.w * rotation.y + rotation.x * rotation.z),
-        1 - 2 * (rotation.y * rotation.y + rotation.z * rotation.z)
-      )
-    );
-    this.state.raft.angularVelocityY = round2(angularVelocity.y);
-  }
-
-  private assignColor(): PlayerColor {
-    const occupied = new Set([...this.serverPlayers.values()].map((player) => player.state.color));
-    return COLORS.find((color) => !occupied.has(color)) ?? COLORS[0]!;
+    const occupied = new Set<PlayerColor>();
+    this.state.players.forEach((p) => occupied.add(p.color));
+    return HIPPO_COLORS.find((color) => !occupied.has(color)) ?? HIPPO_COLORS[0]!;
   }
 
   private assignSlotIndex(): number {
-    const occupied = new Set([...this.serverPlayers.values()].map((player) => player.state.slotIndex));
+    const occupied = new Set<number>();
+    this.state.players.forEach((p) => occupied.add(p.slotIndex));
     for (let slot = 0; slot < GAME_CONFIG.room.maxPlayers; slot += 1) {
       if (!occupied.has(slot)) return slot;
     }
@@ -521,10 +406,4 @@ function sanitizeNickname(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const name = value.trim().slice(0, 20);
   return name || undefined;
-}
-
-function isInputCommand(value: unknown): value is PlayerInputCommand {
-  if (!value || typeof value !== 'object') return false;
-  const command = value as Partial<PlayerInputCommand>;
-  return (command.move === -1 || command.move === 0 || command.move === 1) && typeof command.gas === 'boolean' && Number.isSafeInteger(command.sequence);
 }

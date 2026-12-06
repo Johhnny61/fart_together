@@ -1,6 +1,13 @@
 import { useState } from 'react';
 import { LEVELS, getLevelById } from '@fart-together/game-config';
-import type { HippoHat, MedalTier, MedalTimesConfig } from '@fart-together/shared';
+import {
+  HIPPO_COLORS,
+  type HippoHat,
+  type MedalTier,
+  type MedalTimesConfig,
+  type PlayerColor,
+  type StartSide
+} from '@fart-together/shared';
 import type { AudioVolumeSettings } from '../game/audio/AudioManager';
 import type { QualityLevel } from '../game/quality/QualityProfile';
 import { useGameStore } from '../store/gameStore';
@@ -12,6 +19,10 @@ export interface UiActions {
   onToggleReady: () => void;
   onSelectLevel: (levelId: string) => void;
   onSelectHat: (hat: HippoHat) => void;
+  onSelectSide: (side: StartSide) => void;
+  onSelectColor: (color: PlayerColor) => void;
+  onRestartLevel: () => void;
+  onRespawnCheckpoint: () => void;
   onStartRace: () => void;
   onNextLevel: () => void;
   onRestartCampaign: () => void;
@@ -19,6 +30,23 @@ export interface UiActions {
   onUpdateAudio: (partial: Partial<AudioVolumeSettings>) => void;
   onUpdateQuality: (quality: QualityLevel) => void;
 }
+
+const SIDE_OPTIONS: ReadonlyArray<{ id: StartSide; label: string }> = [
+  { id: 'back', label: 'Сзади' },
+  { id: 'left', label: 'Слева' },
+  { id: 'right', label: 'Справа' },
+  { id: 'front', label: 'Спереди' }
+];
+
+const COLOR_LABELS: Readonly<Record<string, string>> = {
+  brown: 'Коричневый',
+  pink: 'Розовый',
+  cyan: 'Голубой',
+  lime: 'Салатовый',
+  purple: 'Фиолетовый',
+  gold: 'Золотой',
+  orange: 'Оранжевый'
+};
 
 const HAT_OPTIONS: ReadonlyArray<{ id: HippoHat; label: string }> = [
   { id: 'none', label: 'Без шапки' },
@@ -84,6 +112,8 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
     trackProgress,
     gasEnergy,
     pingMs,
+    transportMode,
+    hostId,
     players,
     errorMessage,
     quality,
@@ -213,18 +243,60 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
               </select>
             </label>
 
+            <div className="lobby-custom-row">
+              <div className="field-label">
+                Позиция на плоту
+                <div className="chip-group" role="group" aria-label="Позиция на плоту">
+                  {SIDE_OPTIONS.map((opt) => {
+                    const active = (localPlayer?.startSide ?? 'back') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`chip-btn ${active ? 'chip-btn--active' : ''}`}
+                        onClick={() => actions.onSelectSide(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="field-label">
+                Цвет бегемота
+                <div className="chip-group" role="group" aria-label="Цвет бегемота">
+                  {HIPPO_COLORS.map((c) => {
+                    const active = localPlayer?.color === c;
+                    return (
+                      <button
+                        key={c}
+                        type="button"
+                        title={COLOR_LABELS[c] ?? c}
+                        className={`color-swatch color-dot--${c} ${active ? 'color-swatch--active' : ''}`}
+                        onClick={() => actions.onSelectColor(c)}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
             <ul className="player-list">
-              {players.map((p) => (
-                <li key={p.id} className="player-row">
-                  <span className={`color-dot color-dot--${p.color}`} />
-                  <span className="player-row__name">
-                    {p.nickname} {p.id === sessionId ? '(You)' : ''}
-                  </span>
-                  <span className="player-row__badge">
-                    {p.ready ? 'READY' : 'WAITING'}
-                  </span>
-                </li>
-              ))}
+              {players.map((p) => {
+                const sideLabel = SIDE_OPTIONS.find((s) => s.id === p.startSide)?.label ?? 'Сзади';
+                return (
+                  <li key={p.id} className="player-row">
+                    <span className={`color-dot color-dot--${p.color}`} />
+                    <span className="player-row__name">
+                      {p.nickname} {p.id === sessionId ? '(You)' : ''}{' '}
+                      {p.id === hostId ? '· HOST' : ''} · {sideLabel}
+                    </span>
+                    <span className="player-row__badge">
+                      {p.ready ? 'READY' : 'WAITING'}
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
 
             <div className="button-row">
@@ -297,11 +369,11 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
             </div>
           </div>
 
-          {/* Top-Right: Ping + Wipes / Deaths Counter + Hull + Pause */}
+          {/* Top-Right: Ping + Transport Mode + Wipes + Hull + Checkpoint (R) + Pause */}
           <div className="hud-top-right">
             {pingMs !== null && (
-              <span className="hud-pill hud-ping-pill" title="Network Ping (RTT)">
-                {pingMs} ms
+              <span className="hud-pill hud-ping-pill" title="Network Ping (RTT) & Transport">
+                {pingMs} ms · {transportMode === 'p2p' ? 'P2P' : transportMode === 'relay' ? 'Relay' : 'Host'}
               </span>
             )}
             <span className="hud-pill hud-wipe-pill" title="Team Wipes">
@@ -310,6 +382,14 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
             <span className="hud-pill">
               Hull {raftHealth}/{maxRaftHealth}
             </span>
+            <button
+              type="button"
+              className="hud-btn"
+              title="Respawn at Checkpoint (R)"
+              onClick={actions.onRespawnCheckpoint}
+            >
+              ↺ (R)
+            </button>
             <button type="button" className="hud-btn" onClick={() => setModal('pause')}>
               Pause
             </button>
@@ -532,6 +612,12 @@ export function GameOverlays({ actions }: { actions: UiActions }) {
             <div className="button-stack">
               <button type="button" className="btn-primary" onClick={() => setModal('none')}>
                 Resume
+              </button>
+              <button type="button" className="btn-secondary" onClick={actions.onRespawnCheckpoint}>
+                Чекпоинт (R)
+              </button>
+              <button type="button" className="btn-secondary" onClick={actions.onRestartLevel}>
+                Рестарт уровня
               </button>
               <button type="button" className="btn-secondary" onClick={() => setModal('settings')}>
                 Settings
