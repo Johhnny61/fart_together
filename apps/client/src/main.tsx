@@ -46,7 +46,9 @@ function GameShell() {
   const setQuality = useGameStore((s) => s.setQuality);
   const resetSession = useGameStore((s) => s.resetSession);
 
+  const gasEnergy = useGameStore((s) => s.gasEnergy);
   const [renderFps, setRenderFps] = useState(0);
+  const [portraitDismissed, setPortraitDismissed] = useState(false);
   const inputRef = useRef(new InputManager());
   const audioRef = useRef(new AudioManager());
   const sceneRef = useRef<SceneManager | undefined>(undefined);
@@ -299,38 +301,71 @@ function GameShell() {
       <GameOverlays actions={actions} />
       {screen === 'playing' && (
         <>
-          <p className="scene-hint">A / D: Move around rim · Space / GAS: Propel</p>
-          <nav className="touch-controls" aria-label="Character controls">
+          {!portraitDismissed && (
+            <div className="portrait-hint" role="status">
+              <span>📱 Поверните телефон горизонтально для удобной игры</span>
+              <button
+                type="button"
+                className="portrait-hint__close"
+                aria-label="Скрыть подсказку"
+                onClick={() => setPortraitDismissed(true)}
+              >
+                ✕
+              </button>
+            </div>
+          )}
+          <p className="scene-hint">A / D: Move around rim · Space / GAS: Propel · R: Checkpoint</p>
+          <nav className="touch-controls-left" aria-label="Steering controls">
             <button
               type="button"
-              aria-label="Move counterclockwise"
+              className="touch-btn touch-btn--steer"
+              aria-label="Поворот влево"
               onPointerDown={(event) => inputRef.current.onPointerDown('left', event)}
               onPointerUp={(event) => inputRef.current.onPointerUp('left', event)}
+              onPointerLeave={(event) => inputRef.current.onPointerUp('left', event)}
               onPointerCancel={(event) => inputRef.current.onPointerUp('left', event)}
               onLostPointerCapture={(event) => inputRef.current.onPointerUp('left', event)}
             >
-              ◀
+              ◄
             </button>
             <button
               type="button"
-              className="touch-controls__gas"
-              aria-label="Gas"
-              onPointerDown={(event) => inputRef.current.onPointerDown('gas', event)}
-              onPointerUp={(event) => inputRef.current.onPointerUp('gas', event)}
-              onPointerCancel={(event) => inputRef.current.onPointerUp('gas', event)}
-              onLostPointerCapture={(event) => inputRef.current.onPointerUp('gas', event)}
-            >
-              GAS
-            </button>
-            <button
-              type="button"
-              aria-label="Move clockwise"
+              className="touch-btn touch-btn--steer"
+              aria-label="Поворот вправо"
               onPointerDown={(event) => inputRef.current.onPointerDown('right', event)}
               onPointerUp={(event) => inputRef.current.onPointerUp('right', event)}
+              onPointerLeave={(event) => inputRef.current.onPointerUp('right', event)}
               onPointerCancel={(event) => inputRef.current.onPointerUp('right', event)}
               onLostPointerCapture={(event) => inputRef.current.onPointerUp('right', event)}
             >
-              ▶
+              ►
+            </button>
+          </nav>
+          <nav className="touch-controls-right" aria-label="Gas and checkpoint controls">
+            <button
+              type="button"
+              className="touch-btn touch-btn--checkpoint"
+              aria-label="Чекпоинт"
+              onClick={actions.onRespawnCheckpoint}
+            >
+              ↻ Чекпоинт
+            </button>
+            <button
+              type="button"
+              className="touch-btn touch-btn--gas"
+              aria-label="ГАЗ"
+              style={{
+                background: `radial-gradient(circle, #f2664e 0%, #c93d28 100%)`,
+                boxShadow: `0 0 0 ${Math.round((gasEnergy / 100) * 5)}px rgb(255 226 139 / 45%), 0 8px 24px rgb(8 47 73 / 45%)`
+              }}
+              onPointerDown={(event) => inputRef.current.onPointerDown('gas', event)}
+              onPointerUp={(event) => inputRef.current.onPointerUp('gas', event)}
+              onPointerLeave={(event) => inputRef.current.onPointerUp('gas', event)}
+              onPointerCancel={(event) => inputRef.current.onPointerUp('gas', event)}
+              onLostPointerCapture={(event) => inputRef.current.onPointerUp('gas', event)}
+            >
+              <span>ГАЗ</span>
+              <small>{Math.round(gasEnergy)}%</small>
             </button>
           </nav>
         </>

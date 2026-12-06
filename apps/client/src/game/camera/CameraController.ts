@@ -77,6 +77,18 @@ export class CameraController {
   update(deltaSeconds: number): void {
     if (this.disposed) return;
 
+    const engine = this.scene.getEngine();
+    const aspect = engine ? engine.getAspectRatio(this.camera) : 16 / 9;
+    // Widen FOV and pull back slightly on portrait or ultra-wide 20:9 mobile screens
+    const targetFov =
+      aspect < 1
+        ? Math.min(1.18, 0.82 / Math.max(0.62, aspect * 0.95))
+        : aspect > 1.95
+          ? 0.88
+          : 0.8;
+    this.camera.fov = targetFov;
+    const distScale = aspect < 1 ? 1.26 : aspect > 1.95 ? 1.08 : 1.0;
+
     const position = this.raft.getPosition();
 
     if (this.trackForward) {
@@ -99,9 +111,9 @@ export class CameraController {
       );
 
       const cameraPos = new Vector3(
-        position.x - this.smoothedTrackForward.x * 14,
-        position.y + 11,
-        position.z - this.smoothedTrackForward.z * 14
+        position.x - this.smoothedTrackForward.x * 14 * distScale,
+        position.y + 11 * distScale,
+        position.z - this.smoothedTrackForward.z * 14 * distScale
       );
       this.applyTargetWithShake(deltaSeconds);
       this.camera.setPosition(cameraPos);

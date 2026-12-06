@@ -170,7 +170,14 @@ export class SceneManager {
 
   applyQualityProfile(level: QualityLevel): void {
     const profile = QUALITY_PROFILES[level];
-    this.scene.getEngine().setHardwareScalingLevel(profile.hardwareScalingLevel);
+    const isMobile =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 900);
+    const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const scalingLevel = isMobile
+      ? Math.max(profile.hardwareScalingLevel, Math.max(1, dpr * 0.75))
+      : profile.hardwareScalingLevel;
+    this.scene.getEngine().setHardwareScalingLevel(scalingLevel);
     this.scene.shadowsEnabled = profile.shadowsEnabled;
   }
 
